@@ -1,7 +1,7 @@
 > **This fork (private):** [net-merge](https://github.com/net-merge/net-merge) 0.3.7 with a Windows 11 tray menu
 > (acrylic, fades, ISP logos and names, Rename, Disable/Enable adapter, public IP details, per-adapter DNS,
 > IP settings window, the adapter Windows uses on top). It starts paused, and the update row is gone.
-> Releases carry only `net-merge-tray.exe` and the `wintun.dll` it needs next to it.
+> Releases carry one zip: `net-merge-tray.exe` and the `wintun.dll` it needs next to it.
 > Build: `go build -trimpath -ldflags "-s -w -H=windowsgui -X main.defaultCmd=tray -X main.version=0.3.7" -o dist\net-merge-tray.exe .\cmd\net-merge`
 > (resources via go-winres, see `scripts\build.ps1`).
 
