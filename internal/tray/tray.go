@@ -1,0 +1,953 @@
+// Package tray is the notification-area icon: green/grey for on/off, live speeds on hover, and
+// a menu to pause, change the IPv6 mode, start at sign-in or quit.
+package tray
+
+import (
+	"fmt"
+	"image"
+	"math"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf16"
+
+	"fyne.io/systray"
+
+	"net-merge/internal/engine"
+	"net-merge/internal/icon"
+	"net-merge/internal/logx"
+	"net-merge/internal/platform"
+	"net-merge/internal/state"
+	"net-merge/internal/tun"
+)
+
+const trayRows = 4 // adapters shown in the menu; extra rows stay hidden
+
+// Run shows the tray icon and blocks until Quit, and closes ready once the icon exists. With
+// startOn it merges as soon as it can (at once, or, with autoPause, once two connections work).
+func Run(t *tun.Tun, sched *engine.Scheduler, bal *engine.Balancer, stateDir, version string, startOn, autoPause bool, ready chan struct{}) {
+	ui := &trayUI{tun: t, sched: sched, bal: bal, stateDir: stateDir, version: version, startOn: startOn,
+		iconOn: icon.Tray(true), iconOff: icon.Tray(false), ready: ready}
+	ui.ap.enabled = autoPause
+	exit := func() { t.Close(); state.Clear(stateDir) }
+	systray.Run(ui.onReady, exit)
+	exit() // macOS's Run returns on Quit without calling onExit; both are idempotent
+}
+
+type trayUI struct {
+	tun      *tun.Tun
+	bal      *engine.Balancer
+	sched    *engine.Scheduler
+	stateDir string
+	version  string
+	startOn  bool
+	iconOn   []byte
+	iconOff  []byte
+	ready    chan struct{} // closed once the tray icon exists
+
+	ap autoPauser
+
+	limitClicks chan limitClick
+	rowNames    [trayRows]string
+	limitUnlim  [trayRows]*menuItem
+	limitPreset [trayRows][]*menuItem
+
+	names      map[string]string // the user's names for adapters, keyed by the OS's name
+	renames    chan rename
+	renameItem [trayRows]*menuItem
+	rowAutos   [trayRows]string // each row's name before any rename: its provider's, or the OS's
+	lastRename [trayRows]string
+	logos      *logoBook
+	lastLook   [trayRows]adapterLook
+	ips        *ipBook
+	lastDetail [trayRows]string // what each row's details button last showed
+
+	offClicks chan int // the row whose Disable/Enable entry was clicked
+	offItem   [trayRows]*menuItem
+	lastOff   [trayRows]*bool                  // what each row's toggle and fading last showed; nil = not yet
+	off       map[string]state.DisabledAdapter // adapters turned off in Windows from this menu
+	offSince  map[string]time.Time             // when each was turned off, to tell a late rescan from Windows turning it on
+	enabling  map[string]enablingAdapter       // turned back on, until Windows gives it an address
+	order     []string                         // adapter names in the order first seen, so rows keep their places
+	routeCost map[int]uint32                   // each adapter's default-route cost (platform.RouteCosts), by index
+	routeAt   time.Time                        // when routeCost and primary were read
+	primary   int                              // the adapter Windows picks for the internet (platform.PrimaryIndex), 0 if unknown
+	switching map[string]bool                  // netsh is still running for it
+	switched  chan switchDone
+
+	prefs        state.Prefs
+	expands      chan expand
+	lastExpand   [trayRows]string  // the adapter each row's details were last opened or closed for
+	dnsApplied   map[string]string // the DNS each adapter was given, as dnsFor's key
+	dnsTouched   map[string]bool   // DNS picked for it in this run: Automatic is written out too
+	rowDNS       [trayRows]*rowDNS
+	lastRowDNS   [trayRows]string
+	rowDNSClicks chan rowDNSClick
+	ipSubmits    chan ipSubmit
+
+	header, toggleItem, v6Item, autoItem, signInItem *menuItem
+	rows                                             []*menuItem
+	lastOn                                           *bool
+	lastHeader                                       string
+	lastTip                                          string
+	lastRows                                         [trayRows]string
+	lastErr                                          string
+	busyUntil                                        time.Time
+}
+
+func (u *trayUI) onReady() {
+	if u.ready != nil {
+		close(u.ready)
+	}
+	startMenu()
+	systray.SetIcon(u.iconOff)
+	systray.SetTooltip("net-merge")
+	u.header = addMenuItem("net-merge", "")
+	u.header.Disable()
+	addSeparator()
+	u.limitClicks = make(chan limitClick, trayRows)
+	u.renames = make(chan rename, trayRows)
+	u.logos = newLogoBook()
+	u.ips = newIPBook()
+	if names, err := state.LoadNames(u.stateDir); err != nil {
+		logx.Printf("warning: adapter names: %v\n", err)
+		u.names = map[string]string{}
+	} else {
+		u.names = names
+	}
+	var err error
+	if u.prefs, err = state.LoadPrefs(u.stateDir); err != nil {
+		logx.Printf("warning: settings: %v\n", err) // the defaults are used
+	}
+	u.expands = make(chan expand, trayRows)
+	u.rowDNSClicks = make(chan rowDNSClick, trayRows)
+	u.ipSubmits = make(chan ipSubmit, 1)
+	u.dnsApplied, u.dnsTouched = map[string]string{}, map[string]bool{}
+	u.offClicks = make(chan int, trayRows)
+	u.switched = make(chan switchDone, trayRows)
+	u.offSince, u.enabling, u.switching = map[string]time.Time{}, map[string]enablingAdapter{}, map[string]bool{}
+	if off, err := state.LoadDisabled(u.stateDir); err != nil {
+		logx.Printf("warning: disabled adapters: %v\n", err)
+		u.off = map[string]state.DisabledAdapter{}
+	} else {
+		u.off = off
+		for name := range off {
+			u.sched.SetDisabled(name, true)
+			u.offSince[name] = time.Now()
+		}
+	}
+	for i := 0; i < trayRows; i++ {
+		r := addMenuItem("", "Click to cap this adapter's speed (download and upload)")
+		u.rows = append(u.rows, r)
+		addLimit := func(mbitPerSec float64, title string) *menuItem {
+			it := r.AddSubMenuItemCheckbox(title, limitTip(mbitPerSec), false)
+			go func() {
+				for range it.ClickedCh {
+					u.limitClicks <- limitClick{row: i, mbitPerSec: mbitPerSec}
+				}
+			}()
+			return it
+		}
+		for _, mbitPerSec := range limitPresets {
+			u.limitPreset[i] = append(u.limitPreset[i], addLimit(mbitPerSec, limitText(mbitPerSec)))
+		}
+		u.limitUnlim[i] = addLimit(0, "Unlimited")
+		u.addRowDNS(r, i)
+		u.offItem[i] = addToggle(r)
+		go func() {
+			for range u.offItem[i].ClickedCh {
+				u.offClicks <- i
+			}
+		}()
+		if ch := expandedCh(r); ch != nil {
+			go func() {
+				for open := range ch {
+					u.expands <- expand{row: i, open: open}
+				}
+			}()
+		}
+		if it, typed := addRename(r); it != nil {
+			u.renameItem[i] = it
+			go func() {
+				for s := range typed {
+					u.renames <- rename{row: i, name: s}
+				}
+			}()
+		}
+		// Add the children while the row is still in the menu: on Windows a hidden item is
+		// removed from the menu, so converting it to a submenu afterwards fails and only the
+		// entries added later (when they are first checked) would appear.
+		r.Hide()
+	}
+	addSeparator()
+	u.v6Item = addMenuItemCheckbox("Use all adapters (IPv6 only if every adapter has it)", "Ticked: apps are pushed to IPv4 so every adapter is used. Unticked: IPv6 is allowed and funnels onto the adapters that have it.", u.bal.V6Mode() == engine.V6Auto)
+	u.autoItem = addMenuItemCheckbox("Pause when there is only one connection", "Pauses merging by itself when fewer than two connections have internet, and starts it again when a second one works. Pausing or starting by hand always wins.", u.ap.enabled)
+	u.signInItem = addMenuItemCheckbox("Start at sign-in", "Starts net-merge when you sign in, with no password or admin prompt.", platform.AutostartEnabled())
+	u.toggleItem = addMenuItem("Start merging", "")
+	quit := addMenuItem("Quit", "Turns system-wide mode off and exits")
+
+	go func() {
+		u.ap.start(u.startOn)
+		switch {
+		case !u.startOn:
+		case u.ap.enabled:
+			// Merging starts when two connections work. The adapter is made now, before a phone is
+			// plugged in, because on macOS making it later would drop that phone's link.
+			if err := u.tun.Warm(); err != nil {
+				logx.Printf("warning: %v\n", err)
+			}
+		default:
+			u.turn(true)
+		}
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for {
+			u.refresh()
+			select {
+			case <-u.toggleItem.ClickedCh:
+				u.manual(!u.tun.IsOn())
+			case <-u.autoItem.ClickedCh:
+				if u.autoItem.Checked() {
+					u.autoItem.Uncheck()
+				} else {
+					u.autoItem.Check()
+				}
+				u.ap.setEnabled(u.autoItem.Checked(), u.tun.IsOn())
+			case <-u.signInItem.ClickedCh:
+				on := !u.signInItem.Checked()
+				u.lastErr = ""
+				if err := platform.SetAutostart(on); err != nil {
+					u.lastErr = "start at sign-in: " + err.Error()
+					logx.Printf("error: %s\n", u.lastErr)
+				} else if on {
+					u.signInItem.Check()
+				} else {
+					u.signInItem.Uncheck()
+				}
+			case <-u.v6Item.ClickedCh:
+				if u.v6Item.Checked() {
+					u.v6Item.Uncheck()
+					u.bal.SetV6Mode(engine.V6On)
+				} else {
+					u.v6Item.Check()
+					u.bal.SetV6Mode(engine.V6Auto)
+				}
+			case e := <-u.expands:
+				u.rememberExpand(e)
+			case c := <-u.rowDNSClicks:
+				u.rowDNSClick(c)
+				u.refresh()
+			case s := <-u.ipSubmits:
+				u.saveIPSettings(s)
+				u.refresh()
+			case row := <-u.offClicks:
+				u.toggleAdapter(u.rowNames[row])
+				u.refresh()
+			case d := <-u.switched:
+				u.finishSwitch(d)
+				u.refresh()
+			case rn := <-u.renames:
+				u.rename(u.rowNames[rn.row], u.rowAutos[rn.row], rn.name)
+				u.refresh()
+			case c := <-u.limitClicks:
+				if c.name != "" {
+					u.applyLimit(c.name, c.mbitPerSec)
+				} else {
+					u.applyLimit(u.rowNames[c.row], c.mbitPerSec)
+				}
+			case <-quit.ClickedCh:
+				systray.Quit()
+				return
+			case <-tick.C:
+				if req, ok := state.TakeLimit(u.stateDir); ok { // `net-merge limit ...` from a terminal
+					u.applyLimit(req.Adapter, req.Mbps)
+				}
+				switch { // `net-merge on|off|quit` from a terminal
+				case state.TakeMarker(u.stateDir, "quit"):
+					systray.Quit()
+					return
+				case state.TakeMarker(u.stateDir, "off"):
+					u.manual(false)
+				case state.TakeMarker(u.stateDir, "on"):
+					u.manual(true)
+				}
+				switch u.ap.tick(time.Now(), u.tun.IsOn(), u.usable(), u.movingFlows()) {
+				case autoPause:
+					u.turn(false)
+				case autoResume:
+					if u.turn(true); !u.tun.IsOn() {
+						u.ap.resumeFailed()
+					}
+				}
+			}
+		}
+	}()
+}
+
+// manual is a switch by the user (menu or `net-merge on|off`), which pausing by itself must respect.
+func (u *trayUI) manual(on bool) {
+	u.ap.userSet(on, u.usable())
+	u.turn(on)
+}
+
+// usable is how many connections reach the internet right now.
+func (u *trayUI) usable() (n int) {
+	for _, s := range u.sched.Snapshot() {
+		if s.Present && hasInternet(s) {
+			n++
+		}
+	}
+	return n
+}
+
+// hasInternet is whether the connection can be merged: it reaches the internet and isn't turned off.
+func hasInternet(s engine.SlotStats) bool {
+	return !s.Disabled && (s.State == "up" || s.State6 == "up")
+}
+
+// movingFlows is how many connections net-merge is relaying while data is really moving. Idle
+// keep-alive connections are always open, so they don't count and don't hold back a pause.
+func (u *trayUI) movingFlows() (n int64) {
+	var rate float64
+	for _, s := range u.sched.Snapshot() {
+		if s.Present {
+			n += s.Active
+			rate += s.RateIn + s.RateOut
+		}
+	}
+	if rate < quietRate {
+		return 0
+	}
+	return n
+}
+
+func (u *trayUI) turn(on bool) {
+	u.lastErr = ""
+	if !on {
+		u.tun.Off()
+		state.Clear(u.stateDir)
+		return
+	}
+	u.setHeader("Turning on...")
+	if err := u.tun.On(); err != nil {
+		u.lastErr = err.Error()
+		logx.Printf("error: %v\n", err)
+	}
+}
+
+func (u *trayUI) setHeader(s string) {
+	if s != u.lastHeader {
+		u.header.SetTitle(s)
+		u.lastHeader = s
+	}
+}
+
+func (u *trayUI) refresh() {
+	on := u.tun.IsOn()
+	if u.lastOn == nil || *u.lastOn != on {
+		if on {
+			systray.SetIcon(u.iconOn)
+			u.toggleItem.SetTitle("Pause merging")
+		} else {
+			systray.SetIcon(u.iconOff)
+			u.toggleItem.SetTitle("Start merging")
+		}
+		u.lastOn = &on
+	}
+
+	// Speeds are each adapter's real traffic from the OS's counters, i.e. every app (qBittorrent binds
+	// to adapters directly and never passes through net-merge), and they are shown even when paused.
+	live, offLooks := u.adapters(time.Now())
+	var down, up float64
+	for _, s := range live {
+		down += s.LinkIn
+		up += s.LinkOut
+	}
+	state := stateWord(on)
+	if !on && u.ap.enabled && u.ap.waiting && !u.ap.manualOff {
+		state = "Paused: one connection"
+	}
+
+	if u.lastErr != "" {
+		u.setHeader("Error: " + shorten(u.lastErr, 70))
+	} else {
+		u.setHeader(fmt.Sprintf("%s  ·  Total ↓%s ↑%s Mbps", headerState(state, on, live), mbps(down), mbps(up)))
+	}
+
+	looks := make([]providerLook, len(live))
+	if showsLogos {
+		for i, s := range live {
+			if look, ok := offLooks[s.Name]; ok && !s.Present {
+				looks[i] = look
+			} else {
+				looks[i] = u.logos.get(s)
+			}
+		}
+	}
+	autos := autoNames(live, looks)
+	shownNames := make([]string, len(live))
+	for i, s := range live {
+		shownNames[i] = u.shownName(s.Name, autos[i])
+	}
+
+	if u.prefs.DNS != "" {
+		names := make([]string, len(live))
+		for i, s := range live {
+			names[i] = s.Name
+		}
+		u.migrateGlobalDNS(names)
+	}
+	u.applyDNS() // an adapter that just came back gets its DNS servers too
+
+	for i, r := range u.rows {
+		name := ""
+		if i < len(live) {
+			name = live[i].Name
+		}
+		if name != u.lastExpand[i] { // the row now shows another adapter: open it as that one was left
+			setExpanded(r, name != "" && u.prefs.Expanded[name])
+			u.lastExpand[i] = name
+		}
+		if name != "" {
+			u.showRowDNS(i, name, live[i].Present && !live[i].Disabled)
+		}
+		if i >= len(live) {
+			if u.lastRows[i] != "" {
+				r.Hide()
+				u.lastRows[i] = ""
+				u.rowNames[i] = ""
+				u.rowAutos[i] = ""
+				u.lastRename[i] = ""
+				u.lastLook[i] = adapterLook{}
+				u.lastOff[i] = nil
+				u.lastDetail[i] = ""
+				setDetails(r, "", nil)
+			}
+			continue
+		}
+		s := live[i]
+		u.rowNames[i], u.rowAutos[i] = s.Name, autos[i]
+		shown := shownNames[i]
+		if key := shown + "\x00" + autos[i]; key != u.lastRename[i] {
+			setRenameText(u.renameItem[i], shown, autos[i])
+			u.lastRename[i] = key
+		}
+		look := adapterLook{name: s.Name, logo: looks[i].logo, none: looks[i].none}
+		if look != u.lastLook[i] {
+			setAdapterLook(r, look.name, look.logo, look.none)
+			u.lastLook[i] = look
+		}
+		if off := s.Disabled; u.lastOff[i] == nil || *u.lastOff[i] != off {
+			setFaded(r, off)
+			if off {
+				u.offItem[i].SetTitle(enableTitle)
+			} else {
+				u.offItem[i].SetTitle(disableTitle)
+			}
+			u.lastOff[i] = &off
+		}
+		// The button after the name opens the adapter's public addresses; a turned-off adapter has none.
+		var head string
+		var lines []string
+		if showsLogos && s.Present && !s.Disabled {
+			head, lines = shown, u.ips.lines(s)
+		}
+		if key := head + "\x00" + strings.Join(lines, "\x00"); key != u.lastDetail[i] {
+			setDetails(r, head, lines)
+			u.lastDetail[i] = key
+		}
+		txt := adapterRowText(shown, s, on)
+		if txt != u.lastRows[i] {
+			r.SetTitle(txt)
+			r.Show()
+			u.lastRows[i] = txt
+		}
+		u.showLimit(i, s.LimitMbps)
+	}
+
+	// Hover tooltip: one line per adapter, so speeds are visible without opening the menu.
+	named := make([]engine.SlotStats, len(live))
+	for i, s := range live {
+		named[i] = s
+		named[i].Name = shownNames[i]
+	}
+	tip := trayTooltip(hoverState(state, on, live), down, up, named)
+	if tip != u.lastTip {
+		systray.SetTooltip(tip)
+		u.lastTip = tip
+	}
+}
+
+// Windows 11 shows only the first 64 characters of a tray tooltip (measured: the text stopped mid-
+// line at exactly 64), although the API accepts 128. So the hover text drops detail until it fits.
+const tooltipMax = 63
+
+// stateWord is how the tray names the two states.
+func stateWord(on bool) string {
+	if on {
+		return "Merging"
+	}
+	return "Paused"
+}
+
+// headerState is the start of the menu's status line. While merging it counts the connections that
+// have internet, as "3 Connections Merged". Below two nothing is really being merged, so it keeps the
+// plain state word. The Windows menu recognises this wording to draw the row's tick and colours.
+func headerState(state string, on bool, live []engine.SlotStats) string {
+	if n := mergedCount(on, live); n > 0 {
+		return fmt.Sprintf("%d Connections Merged", n)
+	}
+	return state
+}
+
+// hoverState is the first line of the hover tooltip, which has no room for the count.
+func hoverState(state string, on bool, live []engine.SlotStats) string {
+	if mergedCount(on, live) > 0 {
+		return "Merged"
+	}
+	return state
+}
+
+// mergedCount is how many connections are really being merged: 0 when paused or with fewer than two.
+func mergedCount(on bool, live []engine.SlotStats) int {
+	n := 0
+	for _, s := range live {
+		if hasInternet(s) {
+			n++
+		}
+	}
+	if on && n >= 2 {
+		return n
+	}
+	return 0
+}
+
+// trayTooltip lists each adapter's speed and a Total line, e.g.
+//
+//	Merged
+//	Eth 3 ↓16 ↑0.2
+//	Eth 4 ↓79 ↑7.0
+//	Total ↓95 ↑7.2 Mbps
+//
+// It drops detail (the app name, then per-adapter upload, then the unit) until it fits; every
+// adapter keeps its download speed and the total is always shown.
+func trayTooltip(state string, down, up float64, live []engine.SlotStats) string {
+	build := func(head string, withUp bool, unit string) string {
+		lines := []string{head}
+		for _, s := range live {
+			if s.Disabled {
+				lines = append(lines, shortName(s.Name)+" off")
+				continue
+			}
+			l := shortName(s.Name) + " ↓" + mbps(s.LinkIn)
+			if withUp {
+				l += " ↑" + mbps(s.LinkOut)
+			}
+			if s.State == "no internet" && s.State6 != "up" {
+				l += " (no net)"
+			}
+			lines = append(lines, l)
+		}
+		lines = append(lines, "Total ↓"+mbps(down)+" ↑"+mbps(up)+unit)
+		return strings.Join(lines, "\n")
+	}
+	leanest := build(state, false, "")
+	for _, t := range []string{
+		build("net-merge · "+state, true, " Mbps"),
+		build(state, true, " Mbps"),
+		build(state, false, " Mbps"),
+		leanest,
+	} {
+		if utf16Len(t) <= tooltipMax {
+			return t
+		}
+	}
+	return shorten(leanest, tooltipMax)
+}
+
+// shortName keeps adapter names short enough for the tooltip ("Ethernet 3" -> "Eth 3").
+var shortNamer = strings.NewReplacer("Ethernet", "Eth", "Wi-Fi", "WiFi", "Local Area Connection", "LAN", "Cellular", "Cell")
+
+func shortName(n string) string { return shortNamer.Replace(n) }
+
+func utf16Len(s string) int {
+	n := 0
+	for _, r := range s {
+		n += utf16.RuneLen(r)
+	}
+	return n
+}
+
+// mbps formats bytes/s as Mbit/s compactly: one decimal below 10, whole numbers above.
+func mbps(bytesPerSec float64) string {
+	m := bytesPerSec * 8 / 1e6
+	if m < 9.95 {
+		return fmt.Sprintf("%.1f", m)
+	}
+	return fmt.Sprintf("%.0f", m)
+}
+
+// shorten cuts s to at most n UTF-16 units (what Windows counts), ending in an ellipsis.
+func shorten(s string, n int) string {
+	if utf16Len(s) <= n {
+		return s
+	}
+	units := 0
+	for i, r := range s {
+		w := utf16.RuneLen(r)
+		if units+w > n-1 {
+			return s[:i] + "…"
+		}
+		units += w
+	}
+	return s
+}
+
+// The entry in each adapter's submenu that turns it off or back on. The Windows menu picks its icons
+// from these exact words.
+const (
+	disableTitle = "Disable adapter"
+	enableTitle  = "Enable adapter"
+)
+
+// adapterRowText is an adapter's row in the menu, as "Airtel:  ↓16 ↑0.2 Mbps  (12 flows)  +IPv6". A
+// turned-off adapter shows only its name, as "Airtel - Disabled", beside its logo, and one just
+// turned back on shows "Airtel - Enabling..." until Windows gives it an address.
+func adapterRowText(shown string, s engine.SlotStats, on bool) string {
+	switch {
+	case s.Disabled:
+		return shown + " - Disabled"
+	case !s.Present:
+		return shown + " - Enabling..."
+	}
+	txt := fmt.Sprintf("%s:  ↓%s ↑%s Mbps", shown, mbps(s.LinkIn), mbps(s.LinkOut))
+	if s.LimitMbps > 0 {
+		txt += "  limit " + limitText(s.LimitMbps)
+	}
+	if on {
+		txt += fmt.Sprintf("  (%d flows)", s.Active)
+	}
+	if s.State != "up" && s.State6 != "up" { // neither family verified yet, or no internet
+		txt += "  - " + s.State
+	}
+	if s.State6 == "up" {
+		txt += "  +IPv6"
+	}
+	return txt
+}
+
+const (
+	// offGrace is how long a turned-off adapter may still show up in a scan before that is taken to
+	// mean it was turned back on outside net-merge (Network Connections, Device Manager).
+	offGrace = 20 * time.Second
+	// enableWait is how long a turned-on adapter shows "Enabling..." while it waits for an address.
+	enableWait = 45 * time.Second
+)
+
+// enablingAdapter is one just turned back on; its saved look is kept until it is back in the scan.
+type enablingAdapter struct {
+	since time.Time
+	saved state.DisabledAdapter
+}
+
+// switchDone is netsh's answer for an adapter turned off or on.
+type switchDone struct {
+	name string
+	on   bool
+	err  error
+}
+
+// adapters lists the menu's adapters: those Windows has up, then ones turned off from here (which
+// Windows no longer reports) and ones still coming back on, all in the order first seen. offLooks
+// is the saved provider of each of the latter, as they can't be looked up.
+func (u *trayUI) adapters(now time.Time) (live []engine.SlotStats, offLooks map[string]providerLook) {
+	present := map[string]engine.SlotStats{}
+	for _, s := range u.sched.Snapshot() {
+		if s.Present {
+			present[s.Name] = s
+		}
+	}
+	changed := false
+	for name := range u.off {
+		if _, up := present[name]; up && !u.switching[name] && now.Sub(u.offSince[name]) > offGrace {
+			delete(u.off, name) // turned back on outside net-merge
+			delete(u.offSince, name)
+			u.sched.SetDisabled(name, false)
+			changed = true
+		}
+	}
+	if changed {
+		u.saveOff()
+	}
+	for name, e := range u.enabling {
+		if _, up := present[name]; up || now.Sub(e.since) > enableWait {
+			delete(u.enabling, name)
+		}
+	}
+	add := func(name string) {
+		for _, n := range u.order {
+			if n == name {
+				return
+			}
+		}
+		u.order = append(u.order, name)
+	}
+	byName := map[string]engine.SlotStats{}
+	offLooks = map[string]providerLook{}
+	limits := u.sched.Limits()
+	for name, s := range present {
+		if _, off := u.off[name]; !off {
+			s.Disabled = false // it may have been turned on again just above
+			byName[name] = s
+		}
+	}
+	for name, d := range u.off {
+		byName[name] = engine.SlotStats{Name: name, State: "-", State6: "-", Disabled: true, LimitMbps: limits[name]}
+		offLooks[name] = u.logos.offline(d.ISP, d.ASN, d.NoLogo)
+	}
+	for name, e := range u.enabling {
+		if _, ok := byName[name]; !ok {
+			byName[name] = engine.SlotStats{Name: name, State: "-", State6: "-", LimitMbps: limits[name]}
+			offLooks[name] = u.logos.offline(e.saved.ISP, e.saved.ASN, e.saved.NoLogo)
+		}
+	}
+	names := make([]string, 0, len(byName))
+	for name := range byName {
+		names = append(names, name)
+	}
+	sort.Strings(names) // new names join the order alphabetically, the rest keep their places
+	for _, name := range names {
+		add(name)
+	}
+	for _, name := range u.order {
+		if s, ok := byName[name]; ok {
+			live = append(live, s)
+		}
+	}
+	if u.routeAt.IsZero() || now.Sub(u.routeAt) >= routeEvery {
+		u.routeCost, u.routeAt = platform.RouteCosts(), now
+		u.primary, _ = platform.PrimaryIndex()
+	}
+	return byRoute(live, u.primary, u.routeCost), offLooks
+}
+
+// routeEvery is how often Windows is asked again which adapter it uses. It changes only when an
+// adapter comes or goes, or its settings change.
+const routeEvery = 5 * time.Second
+
+// byRoute puts the adapter Windows is using for the internet first: primary, the one Windows itself
+// picks for a new connection. While merging, Windows picks net-merge's own adapter, which has no row,
+// and then the route costs decide. The others follow in the order Windows would fall back on them, by
+// cost; adapters with no default route (turned off, or still coming back on) come last. Ties, and
+// everything when Windows can't be asked, keep the order they were in.
+func byRoute(live []engine.SlotStats, primary int, cost map[int]uint32) []engine.SlotStats {
+	rank := func(s engine.SlotStats) (top bool, c uint32, routed bool) {
+		if s.Disabled || s.Index == 0 {
+			return false, 0, false
+		}
+		c, routed = cost[s.Index]
+		return primary != 0 && s.Index == primary, c, routed
+	}
+	sort.SliceStable(live, func(i, j int) bool {
+		ti, ci, ri := rank(live[i])
+		tj, cj, rj := rank(live[j])
+		switch {
+		case ti != tj:
+			return ti
+		case ri != rj:
+			return ri
+		}
+		return ri && ci < cj
+	})
+	return live
+}
+
+// toggleAdapter turns an adapter off in Windows, as Network Connections' Disable does, or back on.
+// Windows runs it in the background; the row fades at once, and goes back if Windows refuses. The
+// last adapter that is up can't be turned off, as the PC would then have no internet at all.
+func (u *trayUI) toggleAdapter(name string) {
+	if name == "" || u.switching[name] {
+		return
+	}
+	u.lastErr = ""
+	_, isOff := u.off[name]
+	if !isOff {
+		left := 0
+		for _, s := range u.sched.Snapshot() {
+			if _, off := u.off[s.Name]; s.Present && !off && s.Name != name {
+				left++
+			}
+		}
+		if left == 0 {
+			u.lastErr = "keep at least one adapter enabled"
+			return
+		}
+		d := state.DisabledAdapter{Name: name}
+		if look, asn := u.logos.remembered(name); asn != 0 {
+			d.ISP, d.ASN, d.NoLogo = look.isp, asn, look.none
+		}
+		u.off[name], u.offSince[name] = d, time.Now()
+		u.sched.SetDisabled(name, true) // no new flows while Windows takes it down
+	} else {
+		u.enabling[name] = enablingAdapter{since: time.Now(), saved: u.off[name]}
+		delete(u.off, name)
+		delete(u.offSince, name)
+		u.sched.SetDisabled(name, false)
+	}
+	u.saveOff()
+	u.switching[name] = true
+	on := isOff
+	go func() { u.switched <- switchDone{name: name, on: on, err: platform.SetAdapterEnabled(name, on)} }()
+}
+
+// finishSwitch takes netsh's answer; on a failure the row goes back to how it was.
+func (u *trayUI) finishSwitch(d switchDone) {
+	delete(u.switching, d.name)
+	if d.err == nil {
+		return
+	}
+	logx.Printf("error: %v\n", d.err)
+	if d.on {
+		u.lastErr = "enable adapter: " + d.err.Error()
+		saved := u.enabling[d.name].saved
+		saved.Name = d.name
+		u.off[d.name], u.offSince[d.name] = saved, time.Now()
+		delete(u.enabling, d.name)
+		u.sched.SetDisabled(d.name, true)
+	} else {
+		u.lastErr = "disable adapter: " + d.err.Error()
+		delete(u.off, d.name)
+		delete(u.offSince, d.name)
+		u.sched.SetDisabled(d.name, false)
+	}
+	u.saveOff()
+}
+
+func (u *trayUI) saveOff() {
+	if err := state.SaveDisabled(u.stateDir, u.off); err != nil {
+		u.lastErr = "disabled adapters: " + err.Error()
+		logx.Printf("error: %v\n", err)
+	}
+}
+
+// rename is a name typed into an adapter's Rename box.
+type rename struct {
+	row  int
+	name string
+}
+
+// adapterLook is what an adapter row's icon shows, kept so it is only sent to the menu on a change.
+type adapterLook struct {
+	name string
+	logo image.Image
+	none bool
+}
+
+// shownName is the adapter's name as the menu and tooltip show it: the user's name for it, if any,
+// or else auto, its provider's name or the OS's.
+func (u *trayUI) shownName(adapter, auto string) string {
+	if n := u.names[adapter]; n != "" {
+		return n
+	}
+	return auto
+}
+
+// autoNames names each adapter after its internet provider, once known, and after itself until then.
+// Two connections from one provider are told apart by number: "Airtel Broadband", "Airtel Broadband 2".
+func autoNames(live []engine.SlotStats, looks []providerLook) []string {
+	out := make([]string, len(live))
+	seen := map[string]int{}
+	for i, s := range live {
+		out[i] = s.Name
+		if i < len(looks) && looks[i].isp != "" {
+			out[i] = looks[i].isp
+			if seen[out[i]]++; seen[out[i]] > 1 {
+				out[i] += " " + strconv.Itoa(seen[out[i]])
+			}
+		}
+	}
+	return out
+}
+
+// rename names an adapter in the menu. An empty name, or the name it has anyway, clears the rename;
+// the OS's own name is a rename like any other while the provider's name is what it would show.
+func (u *trayUI) rename(adapter, auto, name string) {
+	if adapter == "" {
+		return
+	}
+	if name = strings.TrimSpace(name); name == "" || name == auto {
+		delete(u.names, adapter)
+	} else {
+		u.names[adapter] = name
+	}
+	u.lastErr = ""
+	if err := state.SaveNames(u.stateDir, u.names); err != nil {
+		u.lastErr = "adapter name: " + err.Error()
+		logx.Printf("error: %v\n", err)
+	}
+}
+
+// limitPresets are the caps offered in each adapter's submenu, in Mbit/s.
+var limitPresets = []float64{50, 100, 200, 300, 500, 1000}
+
+type limitClick struct {
+	row        int
+	name       string // set by `net-merge limit`, which knows the adapter by name, not row
+	mbitPerSec float64
+}
+
+func limitLabel(mbitPerSec float64) string {
+	if mbitPerSec == math.Trunc(mbitPerSec) {
+		return fmt.Sprintf("%.0f", mbitPerSec)
+	}
+	return fmt.Sprintf("%.1f", mbitPerSec)
+}
+
+// limitText is a cap as the menu and status line show it, e.g. "12.5 Mbit/s".
+func limitText(mbitPerSec float64) string {
+	return limitLabel(mbitPerSec) + " Mbit/s"
+}
+
+func limitTip(mbitPerSec float64) string {
+	if mbitPerSec <= 0 {
+		return "No cap: the adapter may use its full speed."
+	}
+	return "Cap this adapter at " + limitText(mbitPerSec) +
+		" for downloads and uploads, across all of its flows. Takes effect immediately."
+}
+
+// showLimit ticks the cap the adapter shown in row is using.
+func (u *trayUI) showLimit(row int, mbitPerSec float64) {
+	tick := func(it *menuItem, want bool) {
+		if it != nil && it.Checked() != want {
+			if want {
+				it.Check()
+			} else {
+				it.Uncheck()
+			}
+		}
+	}
+	tick(u.limitUnlim[row], mbitPerSec <= 0)
+	for i, it := range u.limitPreset[row] {
+		tick(it, math.Abs(limitPresets[i]-mbitPerSec) < 0.01)
+	}
+}
+
+// applyLimit caps the adapter with this name; 0 removes the cap. It runs on the menu goroutine,
+// so the checkmarks can be updated right away instead of on the next refresh.
+func (u *trayUI) applyLimit(name string, mbitPerSec float64) {
+	if name == "" {
+		return
+	}
+	u.sched.SetLimit(name, mbitPerSec)
+	if err := state.SaveLimits(u.stateDir, u.sched.Limits()); err != nil {
+		u.lastErr = "speed limit: " + err.Error()
+		logx.Printf("error: %v\n", err)
+	}
+	for i, n := range u.rowNames {
+		if n == name {
+			u.showLimit(i, mbitPerSec)
+		}
+	}
+}
