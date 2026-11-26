@@ -2,8 +2,9 @@
 > (acrylic, fades, ISP logos and names, Rename, Disable/Enable adapter, public IP details, per-adapter DNS,
 > IP settings window, the adapter Windows uses on top). It starts paused, and the update row is gone.
 > Releases carry one zip: `net-merge-tray.exe` and the `wintun.dll` it needs next to it.
-> Build: `go build -trimpath -ldflags "-s -w -H=windowsgui -X main.defaultCmd=tray -X main.version=0.3.7" -o dist\net-merge-tray.exe .\cmd\net-merge`
-> (resources via go-winres, see `scripts\build.ps1`).
+> Build: `go build -trimpath -ldflags "-s -w -H=windowsgui -X main.defaultCmd=tray -X main.version=1.0" -o dist\net-merge-tray.exe .\cmd\net-merge`
+> (resources via go-winres with the same version, see `scripts\build.ps1`).
+> Versions: our own, starting at 1.0; each major change adds 0.1 (1.9 → 1.10 … 1.19 → 2.0).
 
 <p align="center">
   <img src="docs/icon.png" width="128" alt="net-merge icon">
