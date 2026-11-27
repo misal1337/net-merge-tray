@@ -25,6 +25,56 @@ func NumberImage(s string, size int, r, g, b uint8) *image.NRGBA {
 	if !num.init() {
 		return nil
 	}
+	key := numberKey{s, size, r, g, b}
+	if img, ok := num.done[key]; ok { // speeds repeat: the same picture is not drawn twice
+		return img
+	}
+	// Segoe UI's digits all have the same width, so the fitted size depends only on the number's shape:
+	// "126" and "999" are both "000". Fitting takes several drawings; it is done once per shape and size.
+	shape := []byte(s)
+	for i, c := range shape {
+		if c >= '0' && c <= '9' {
+			shape[i] = '0'
+		}
+	}
+	fk := fitKey{string(shape), size}
+	fit, ok := num.fits[fk]
+	if !ok {
+		var good bool
+		if fit, good = num.fit(string(shape), size); !good {
+			return nil
+		}
+		num.fits[fk] = fit
+	}
+	img := num.render(s, size, fit, r, g, b)
+	if img != nil {
+		if len(num.done) >= 512 { // a few days of different speeds: start again rather than grow
+			clear(num.done)
+		}
+		num.done[key] = img
+	}
+	return img
+}
+
+type numberKey struct {
+	s       string
+	size    int
+	r, g, b uint8
+}
+
+type fitKey struct {
+	shape string
+	size  int
+}
+
+// numberFit is the font size a number's shape gets in a square, and where its ink then is.
+type numberFit struct {
+	px  float64
+	box inkBox
+}
+
+func (n *numberText) fit(s string, size int) (numberFit, bool) {
+	num := n
 	// Measure the ink at a first guess, scale the font to the square, and repeat until it settles:
 	// the strokes change a little with the size, so one step is not exact.
 	px := float64(size)
@@ -32,7 +82,7 @@ func NumberImage(s string, size int, r, g, b uint8) *image.NRGBA {
 	for i := 0; i < 5; i++ {
 		var ok bool
 		if box, ok = num.measure(s, px, size); !ok {
-			return nil
+			return numberFit{}, false
 		}
 		f := math.Min(float64(size)/box.w(), float64(size)/box.h())
 		px *= f
@@ -43,14 +93,20 @@ func NumberImage(s string, size int, r, g, b uint8) *image.NRGBA {
 	for i := 0; i < 40; i++ { // then make sure it fits: never cut off a digit
 		var ok bool
 		if box, ok = num.measure(s, px, size); !ok {
-			return nil
+			return numberFit{}, false
 		}
 		if box.w() <= float64(size) && box.h() <= float64(size) {
 			break
 		}
 		px -= 0.25
 	}
-	// Centred, on whole pixels, so the strokes land where DirectWrite put them.
+	return numberFit{px, box}, true
+}
+
+// render draws s at the fitted size, centred in the square, on whole pixels so the strokes land where
+// DirectWrite put them.
+func (n *numberText) render(s string, size int, fit numberFit, r, g, b uint8) *image.NRGBA {
+	num, px, box := n, fit.px, fit.box
 	// It is drawn with the same room around it as when it was measured, then cut out: a layout as narrow
 	// as the icon would not draw the same.
 	pad := size * 2
@@ -63,9 +119,9 @@ func NumberImage(s string, size int, r, g, b uint8) *image.NRGBA {
 	}
 	img := image.NewNRGBA(image.Rect(0, 0, size, size))
 	for py := 0; py < size; py++ {
-		for px := 0; px < size; px++ {
-			if a := cov[(pad+py)*w+pad+px]; a != 0 {
-				o := (py*size + px) * 4
+		for qx := 0; qx < size; qx++ {
+			if a := cov[(pad+py)*w+pad+qx]; a != 0 {
+				o := (py*size + qx) * 4
 				img.Pix[o], img.Pix[o+1], img.Pix[o+2], img.Pix[o+3] = r, g, b, a
 			}
 		}
@@ -85,6 +141,8 @@ type numberText struct {
 	d2d, dw       *comObject
 	target, brush *comObject
 	family        string
+	fits          map[fitKey]numberFit
+	done          map[numberKey]*image.NRGBA
 }
 
 var num numberText
@@ -94,6 +152,7 @@ func (n *numberText) init() bool {
 		return n.brush != nil
 	}
 	n.tried = true
+	n.fits, n.done = map[fitKey]numberFit{}, map[numberKey]*image.NRGBA{}
 	pD2D1CreateFactory.Call(0, uintptr(unsafe.Pointer(&iidD2DFactory)), 0, uintptr(unsafe.Pointer(&n.d2d)))
 	pDWriteCreateFactory.Call(0, uintptr(unsafe.Pointer(&iidDWFactory)), uintptr(unsafe.Pointer(&n.dw)))
 	if n.d2d == nil || n.dw == nil {
