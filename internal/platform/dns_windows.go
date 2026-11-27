@@ -26,7 +26,7 @@ type DNSServers struct {
 // per server needs Windows 11). It writes the same per-adapter values Settings > Network > DNS server
 // assignment shows, and tells the DNS Client at once, so no restart or flush is needed.
 var (
-	modIphlp                   = windows.NewLazySystemDLL("iphlpapi.dll")
+	modIphlp                    = windows.NewLazySystemDLL("iphlpapi.dll")
 	procSetInterfaceDnsSettings = modIphlp.NewProc("SetInterfaceDnsSettings")
 )
 

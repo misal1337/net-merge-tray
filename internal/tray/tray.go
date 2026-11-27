@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"net"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,6 +19,7 @@ import (
 	"net-merge/internal/engine"
 	"net-merge/internal/icon"
 	"net-merge/internal/logx"
+	"net-merge/internal/nics"
 	"net-merge/internal/platform"
 	"net-merge/internal/state"
 	"net-merge/internal/tun"
@@ -30,7 +33,7 @@ func Run(t *tun.Tun, sched *engine.Scheduler, bal *engine.Balancer, stateDir, ve
 	ui := &trayUI{tun: t, sched: sched, bal: bal, stateDir: stateDir, version: version, startOn: startOn,
 		iconOn: icon.Tray(true), iconOff: icon.Tray(false), ready: ready}
 	ui.ap.enabled = autoPause
-	exit := func() { t.Close(); state.Clear(stateDir) }
+	exit := func() { removeTraySpeed(); t.Close(); state.Clear(stateDir) }
 	systray.Run(ui.onReady, exit)
 	exit() // macOS's Run returns on Quit without calling onExit; both are idempotent
 }
@@ -87,6 +90,9 @@ type trayUI struct {
 	ipSubmits    chan ipSubmit
 
 	header, toggleItem, v6Item, autoItem, signInItem *menuItem
+	speedItem                                        *menuItem // macOS and Windows, else nil
+	showSpeed                                        bool
+	lastSpeed                                        string
 	rows                                             []*menuItem
 	lastOn                                           *bool
 	lastHeader                                       string
@@ -94,9 +100,12 @@ type trayUI struct {
 	lastRows                                         [trayRows]string
 	lastErr                                          string
 	busyUntil                                        time.Time
+	kindsKey                                         string
+	kinds                                            map[string]nics.Kind
+	lastKinds                                        [trayRows]nics.Kind
 }
 
-func (u *trayUI) onReady() {
+func (u *trayUI) setupMenu() *menuItem {
 	if u.ready != nil {
 		close(u.ready)
 	}
@@ -139,6 +148,7 @@ func (u *trayUI) onReady() {
 	}
 	for i := 0; i < trayRows; i++ {
 		r := addMenuItem("", "Click to cap this adapter's speed (download and upload)")
+		setAdapterIcon(r, nics.Unknown)
 		u.rows = append(u.rows, r)
 		addLimit := func(mbitPerSec float64, title string) *menuItem {
 			it := r.AddSubMenuItemCheckbox(title, limitTip(mbitPerSec), false)
@@ -181,11 +191,31 @@ func (u *trayUI) onReady() {
 		r.Hide()
 	}
 	addSeparator()
-	u.v6Item = addMenuItemCheckbox("Use all adapters (IPv6 only if every adapter has it)", "Ticked: apps are pushed to IPv4 so every adapter is used. Unticked: IPv6 is allowed and funnels onto the adapters that have it.", u.bal.V6Mode() == engine.V6Auto)
-	u.autoItem = addMenuItemCheckbox("Pause when there is only one connection", "Pauses merging by itself when fewer than two connections have internet, and starts it again when a second one works. Pausing or starting by hand always wins.", u.ap.enabled)
-	u.signInItem = addMenuItemCheckbox("Start at sign-in", "Starts net-merge when you sign in, with no password or admin prompt.", platform.AutostartEnabled())
-	u.toggleItem = addMenuItem("Start merging", "")
+	// Our fork names each adapter after its provider with a logo (logos.go), so upstream's Show ISP
+	// Names row and its lookups are left out, as are the version and Check For Updates rows.
+	u.v6Item = addMenuItemCheckbox("Use All Adapters", "Ticked: apps are pushed to IPv4 so every adapter is used. Unticked: IPv6 is allowed and funnels onto the adapters that have it.", u.bal.V6Mode() == engine.V6Auto)
+	u.autoItem = addMenuItemCheckbox("Auto-Pause", "Pauses merging by itself when fewer than two connections have internet, and starts it again when a second one works. Pausing or starting by hand always wins.", u.ap.enabled)
+	u.signInItem = addMenuItemCheckbox("Start at Sign-In", "Starts net-merge when you sign in, with no password or admin prompt.", platform.AutostartEnabled())
+	settings, _ := state.LoadSettings(u.stateDir) // a bad file was already reported at start
+	u.showSpeed = !settings.HideSpeed
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" { // Linux panels: net-merge status -waybar
+		u.speedItem = addMenuItemCheckbox("Show Speed", "Shows download and upload beside the icon: all connections while merging, the default one while paused.", u.showSpeed)
+		setSymbol(u.speedItem, "speed")
+	}
+	u.toggleItem = addMenuItem("Start Merging", "")
 	quit := addMenuItem("Quit", "Turns system-wide mode off and exits")
+	for it, name := range map[*menuItem]string{
+		u.header: "speed", u.v6Item: "globe",
+		u.autoItem: "link", u.signInItem: "person", u.toggleItem: "play",
+		quit: "power",
+	} {
+		setSymbol(it, name)
+	}
+	return quit
+}
+
+func (u *trayUI) onReady() {
+	quit := u.setupMenu()
 
 	go func() {
 		u.ap.start(u.startOn)
@@ -250,6 +280,20 @@ func (u *trayUI) onReady() {
 			case rn := <-u.renames:
 				u.rename(u.rowNames[rn.row], u.rowAutos[rn.row], rn.name)
 				u.refresh()
+			case <-u.speedClicks():
+				on := !u.speedItem.Checked()
+				u.lastErr = ""
+				if err := u.saveSetting(func(s *state.Settings) { s.HideSpeed = !on }); err != nil {
+					u.lastErr = "show speed: " + err.Error()
+					logx.Printf("error: %s\n", u.lastErr)
+					continue
+				}
+				if on {
+					u.speedItem.Check()
+				} else {
+					u.speedItem.Uncheck()
+				}
+				u.showSpeed = on
 			case c := <-u.limitClicks:
 				if c.name != "" {
 					u.applyLimit(c.name, c.mbitPerSec)
@@ -260,6 +304,21 @@ func (u *trayUI) onReady() {
 				systray.Quit()
 				return
 			case <-tick.C:
+				if req, ok := state.TakeAlias(u.stateDir); ok {
+					// `net-merge alias` from a terminal: kept for `net-merge status`, and shown in the
+					// menu as if it was typed into the adapter's Rename box.
+					if err := state.SetAlias(u.stateDir, req.Adapter, req.Alias); err != nil {
+						u.lastErr = "alias: " + err.Error()
+					} else {
+						auto := ""
+						for i, n := range u.rowNames {
+							if n == req.Adapter {
+								auto = u.rowAutos[i]
+							}
+						}
+						u.rename(req.Adapter, auto, req.Alias)
+					}
+				}
 				if req, ok := state.TakeLimit(u.stateDir); ok { // `net-merge limit ...` from a terminal
 					u.applyLimit(req.Adapter, req.Mbps)
 				}
@@ -329,7 +388,7 @@ func (u *trayUI) turn(on bool) {
 		state.Clear(u.stateDir)
 		return
 	}
-	u.setHeader("Turning on...")
+	u.setHeader("Turning On...")
 	if err := u.tun.On(); err != nil {
 		u.lastErr = err.Error()
 		logx.Printf("error: %v\n", err)
@@ -344,29 +403,38 @@ func (u *trayUI) setHeader(s string) {
 }
 
 func (u *trayUI) refresh() {
-	on := u.tun.IsOn()
+	live, offLooks := u.adapters(time.Now())
+	u.refreshMenu(u.tun.IsOn(), live, offLooks)
+}
+
+// refreshMenu shows live, the menu's adapters (see adapters); offLooks is the saved look of the ones
+// Windows no longer reports.
+func (u *trayUI) refreshMenu(on bool, live []engine.SlotStats, offLooks map[string]providerLook) {
+	u.refreshKinds(live)
 	if u.lastOn == nil || *u.lastOn != on {
 		if on {
 			systray.SetIcon(u.iconOn)
-			u.toggleItem.SetTitle("Pause merging")
+			u.toggleItem.SetTitle("Pause Merging")
+			setSymbol(u.toggleItem, "pause")
 		} else {
 			systray.SetIcon(u.iconOff)
-			u.toggleItem.SetTitle("Start merging")
+			u.toggleItem.SetTitle("Start Merging")
+			setSymbol(u.toggleItem, "play")
 		}
 		u.lastOn = &on
 	}
 
 	// Speeds are each adapter's real traffic from the OS's counters, i.e. every app (qBittorrent binds
 	// to adapters directly and never passes through net-merge), and they are shown even when paused.
-	live, offLooks := u.adapters(time.Now())
 	var down, up float64
 	for _, s := range live {
 		down += s.LinkIn
 		up += s.LinkOut
 	}
+	u.refreshSpeed(on, live)
 	state := stateWord(on)
 	if !on && u.ap.enabled && u.ap.waiting && !u.ap.manualOff {
-		state = "Paused: one connection"
+		state = "Paused: One Connection"
 	}
 
 	if u.lastErr != "" {
@@ -422,6 +490,7 @@ func (u *trayUI) refresh() {
 				u.lastLook[i] = adapterLook{}
 				u.lastOff[i] = nil
 				u.lastDetail[i] = ""
+				u.lastKinds[i] = ""
 				setDetails(r, "", nil)
 			}
 			continue
@@ -457,11 +526,19 @@ func (u *trayUI) refresh() {
 			setDetails(r, head, lines)
 			u.lastDetail[i] = key
 		}
-		txt := adapterRowText(shown, s, on)
+		txt := menuText(adapterRowText(shown, s, on))
 		if txt != u.lastRows[i] {
 			r.SetTitle(txt)
 			r.Show()
 			u.lastRows[i] = txt
+		}
+		kind := u.kinds[s.Name]
+		if kind == "" {
+			kind = nics.Unknown
+		}
+		if kind != u.lastKinds[i] {
+			setAdapterIcon(r, kind)
+			u.lastKinds[i] = kind
 		}
 		u.showLimit(i, s.LimitMbps)
 	}
@@ -476,6 +553,19 @@ func (u *trayUI) refresh() {
 	if tip != u.lastTip {
 		systray.SetTooltip(tip)
 		u.lastTip = tip
+	}
+}
+
+// refreshKinds asks the hardware what each adapter is (Wi-Fi, Ethernet, phone) only when the set of
+// adapters or their addresses change.
+func (u *trayUI) refreshKinds(live []engine.SlotStats) {
+	var key strings.Builder
+	for _, s := range live {
+		fmt.Fprintf(&key, "%s/%s/%s\x00", s.Name, s.IP, s.IP6)
+	}
+	if key.String() != u.kindsKey {
+		u.kindsKey = key.String()
+		u.kinds = nics.AdapterKinds()
 	}
 }
 
@@ -580,7 +670,10 @@ func utf16Len(s string) int {
 }
 
 // mbps formats bytes/s as Mbit/s compactly: one decimal below 10, whole numbers above.
-func mbps(bytesPerSec float64) string {
+func mbps(bytesPerSec float64) string { return Mbps(bytesPerSec) }
+
+// Mbps writes a rate the way the tray does, for other places that show one.
+func Mbps(bytesPerSec float64) string {
 	m := bytesPerSec * 8 / 1e6
 	if m < 9.95 {
 		return fmt.Sprintf("%.1f", m)
@@ -888,6 +981,13 @@ func (u *trayUI) rename(adapter, auto, name string) {
 	}
 }
 
+// saveSetting changes one saved tray choice and leaves the others as they are.
+func (u *trayUI) saveSetting(set func(*state.Settings)) error {
+	s, _ := state.LoadSettings(u.stateDir) // a broken file is replaced
+	set(&s)
+	return state.SaveSettings(u.stateDir, s)
+}
+
 // limitPresets are the caps offered in each adapter's submenu, in Mbit/s.
 var limitPresets = []float64{50, 100, 200, 300, 500, 1000}
 
@@ -950,4 +1050,57 @@ func (u *trayUI) applyLimit(name string, mbitPerSec float64) {
 			u.showLimit(i, mbitPerSec)
 		}
 	}
+}
+
+// refreshSpeed keeps the speed beside the icon current, if Show Speed is ticked.
+func (u *trayUI) refreshSpeed(on bool, live []engine.SlotStats) {
+	down, up := "", ""
+	if u.speedItem != nil && u.showSpeed {
+		if d, p, ok := speedNow(on, live, defaultAddr); ok {
+			down, up = mbps(d), mbps(p)
+		}
+	}
+	if key := fmt.Sprint(on, down, " ", up); key != u.lastSpeed {
+		setTraySpeed(down, up, on)
+		u.lastSpeed = key
+	}
+}
+
+// speedNow is the traffic to show: every adapter together while merging, else the default adapter's.
+func speedNow(on bool, live []engine.SlotStats, defaultAddr func() string) (down, up float64, ok bool) {
+	if on {
+		for _, s := range live {
+			down, up = down+s.LinkIn, up+s.LinkOut
+		}
+		return down, up, true
+	}
+	if addr := defaultAddr(); addr != "" {
+		for _, s := range live {
+			if s.IP == addr || s.IP6 == addr {
+				return s.LinkIn, s.LinkOut, true
+			}
+		}
+	}
+	return 0, 0, false
+}
+
+// defaultAddr is the local address the system would use for the internet, so the default adapter's.
+// Connecting a UDP socket only picks the route: nothing is sent.
+func defaultAddr() string {
+	for _, target := range []string{"1.1.1.1:53", "[2606:4700:4700::1111]:53"} {
+		if c, err := net.Dial("udp", target); err == nil {
+			addr := c.LocalAddr().(*net.UDPAddr).IP.String()
+			c.Close()
+			return addr
+		}
+	}
+	return ""
+}
+
+// speedClicks is nil, which never fires in a select, where there is no Show Speed box.
+func (u *trayUI) speedClicks() <-chan struct{} {
+	if u.speedItem == nil {
+		return nil
+	}
+	return u.speedItem.ClickedCh
 }

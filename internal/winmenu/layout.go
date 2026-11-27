@@ -29,8 +29,8 @@ const (
 	dipRowRadius  = 4.0 // the row highlight's corners; the window's 8 come from DWM
 	dipFont       = 14.0
 	dipMinWidth   = 156.0
-	dipSubOverlap = 4.0  // a submenu sits slightly over its parent
-	dipEdgeGap    = 0.0  // the menu to the taskbar and to the screen's edge: flush with both (user's choice)
+	dipSubOverlap = 4.0 // a submenu sits slightly over its parent
+	dipEdgeGap    = 0.0 // the menu to the taskbar and to the screen's edge: flush with both (user's choice)
 
 	// A text box in a row, sized like a WinUI TextBox inside the row's highlight.
 	dipEditInsetY  = 2.0  // row edge to the box, above and below

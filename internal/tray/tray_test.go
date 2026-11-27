@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"net-merge/internal/engine"
+	"net-merge/internal/state"
 )
 
 func TestShortenCountsUTF16AndKeepsRunesWhole(t *testing.T) {
@@ -173,5 +174,36 @@ func TestByRoutePutsWindowsPrimaryAdapterFirst(t *testing.T) {
 	}
 	if got := byRoute([]engine.SlotStats{{Name: "b", Index: 2}, {Name: "a", Index: 1}}, 0, nil); got[0].Name != "b" {
 		t.Errorf("when Windows can't be asked the order must stay as it was, got %v", names(got))
+	}
+}
+
+// Ticking one saved box must not forget the other.
+func TestSaveSettingKeepsTheOthers(t *testing.T) {
+	u := &trayUI{stateDir: t.TempDir()}
+	if err := u.saveSetting(func(s *state.Settings) { s.HideSpeed = true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.saveSetting(func(s *state.Settings) { s.NoUpdateCheck = true }); err != nil {
+		t.Fatal(err)
+	}
+	got, err := state.LoadSettings(u.stateDir)
+	if err != nil || !got.HideSpeed || !got.NoUpdateCheck {
+		t.Fatalf("saved %+v, %v", got, err)
+	}
+}
+func TestSpeedNow(t *testing.T) {
+	live := []engine.SlotStats{
+		{Name: "en0", IP: "192.168.0.5", LinkIn: 1e6, LinkOut: 2e5},
+		{Name: "en5", IP: "10.0.0.2", IP6: "2001:db8::2", LinkIn: 3e6, LinkOut: 4e5},
+	}
+	def := func() string { return "2001:db8::2" }
+	if down, up, ok := speedNow(true, live, def); !ok || down != 4e6 || up != 6e5 {
+		t.Errorf("merging: %v %v %v, want the total", down, up, ok)
+	}
+	if down, up, ok := speedNow(false, live, def); !ok || down != 3e6 || up != 4e5 {
+		t.Errorf("paused: %v %v %v, want the default adapter's", down, up, ok)
+	}
+	if _, _, ok := speedNow(false, live, func() string { return "" }); ok {
+		t.Error("paused with no internet: there is no default adapter to show")
 	}
 }

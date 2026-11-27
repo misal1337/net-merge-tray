@@ -137,11 +137,11 @@ const (
 	lwaAlpha        = 2
 	openFadeMs      = 150.0
 	closeFadeMs     = 100.0
-	outsideMs                           = 50
-	fadeTickMs                          = 10
-	revealTickMs                        = 10
-	revealSettleMs                      = 30  // how long DWM gets with the finished window before it shows
-	revealGiveUpMs                      = 150 // the longest the main menu waits for the foreground
+	outsideMs       = 50
+	fadeTickMs      = 10
+	revealTickMs    = 10
+	revealSettleMs  = 30  // how long DWM gets with the finished window before it shows
+	revealGiveUpMs  = 150 // the longest the main menu waits for the foreground
 
 	dwmaCloak                              = 13
 	dwmaDarkMode, dwmaCorner, dwmaBackdrop = 20, 33, 38
@@ -158,7 +158,7 @@ const (
 	overlayMaxMs   = 30000 // the longest the menu stays open under a screen capture overlay
 )
 
-const glyphCheck, glyphChevron = "", ""
+const glyphCheck, glyphChevron = string(rune(0xE73E)), string(rune(0xE76C))
 
 type wndClassEx struct {
 	size, style                 uint32
@@ -376,7 +376,7 @@ func render(frame *dib, rows []row, dpi int, dark bool, bg []byte) {
 const btnRest, btnHover = 0.06, 0.12
 
 // The button after an adapter's name points down while closed and up while open.
-const glyphExpand, glyphCollapse = "", "" // ChevronDown, ChevronUp
+const glyphExpand, glyphCollapse = string(rune(0xE70D)), string(rune(0xE70E)) // ChevronDown, ChevronUp
 
 // drawDetails draws the lines a row has opened. They slide out from under the row as it opens, cut
 // off at the edge of the space opened so far, and fade in with it.
@@ -572,7 +572,7 @@ func toggleExpand(depth int, l *level, it *Item) {
 	open := it.expanded
 	mu.Unlock()
 	it.expandedTo(open) // the tray remembers it for the next start
-	closeAbove(depth) // a submenu would be left beside the wrong row as the menu changes height
+	closeAbove(depth)   // a submenu would be left beside the wrong row as the menu changes height
 	if l.expandAt.IsZero() {
 		l.expandAt = time.Now()
 		pSetTimer.Call(l.hwnd, timerExpand, fadeTickMs, 0)
@@ -646,11 +646,12 @@ func Start() {
 		ready := make(chan struct{})
 		go loop(ready)
 		<-ready
-		changed = func() {
+		redraw := func() {
 			if !dirtyQueued.Swap(true) {
 				pPostMessage.Call(ctlHwnd.Load(), wmAppDirty, 0, 0)
 			}
 		}
+		onChanged.Store(&redraw)
 	})
 }
 

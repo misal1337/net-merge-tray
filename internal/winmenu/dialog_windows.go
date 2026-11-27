@@ -453,7 +453,7 @@ func dlgColorsFor(dark bool) dlgColors {
 			line: color{255, 255, 255, 0.54},
 			btn:  color{255, 255, 255, 0.0605}, btnHover: color{255, 255, 255, 0.0837}, btnPressed: color{255, 255, 255, 0.0326},
 			border: color{255, 255, 255, 0.0698},
-			footer:    color{0, 0, 0, 0.18}, onAccent: color{0, 0, 0, 1}, critical: color{255, 153, 164, 1},
+			footer: color{0, 0, 0, 0.18}, onAccent: color{0, 0, 0, 1}, critical: color{255, 153, 164, 1},
 			segBack: color{255, 255, 255, 0.04}, seg: color{255, 255, 255, 0.06},
 		}
 	}
@@ -462,7 +462,7 @@ func dlgColorsFor(dark bool) dlgColors {
 		line: color{0, 0, 0, 0.45},
 		btn:  color{255, 255, 255, 0.7}, btnHover: color{249, 249, 249, 0.5}, btnPressed: color{249, 249, 249, 0.3},
 		border: color{0, 0, 0, 0.0578},
-		footer:    color{0, 0, 0, 0.03}, onAccent: color{255, 255, 255, 1}, critical: color{196, 43, 28, 1},
+		footer: color{0, 0, 0, 0.03}, onAccent: color{255, 255, 255, 1}, critical: color{196, 43, 28, 1},
 		segBack: color{0, 0, 0, 0.04}, seg: color{0, 0, 0, 0.05},
 	}
 }

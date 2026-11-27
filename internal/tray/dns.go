@@ -92,7 +92,9 @@ func (u *trayUI) addRowDNS(r *menuItem, row int) {
 	}
 	addSubSeparator(r)
 	d := &rowDNS{}
-	click := func(it *menuItem, key string) { listen(it, func() { u.rowDNSClicks <- rowDNSClick{row: row, key: key} }) }
+	click := func(it *menuItem, key string) {
+		listen(it, func() { u.rowDNSClicks <- rowDNSClick{row: row, key: key} })
+	}
 	d.root = r.AddSubMenuItem("DNS: Automatic", "")
 	d.auto = d.root.AddSubMenuItemCheckbox(dnsAutoTitle, "", false)
 	click(d.auto, "auto")
