@@ -566,6 +566,7 @@ func (u *trayUI) refreshKinds(live []engine.SlotStats) {
 	if key.String() != u.kindsKey {
 		u.kindsKey = key.String()
 		u.kinds = nics.AdapterKinds()
+		platform.AddressesChanged() // PrimaryIndex's address table is out of date
 	}
 }
 

@@ -2,6 +2,8 @@ package platform
 
 import (
 	"net"
+	"sync"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -30,8 +32,20 @@ func PrimaryIndex() (int, bool) {
 	return 0, false
 }
 
-// indexOf is the interface that has ip as one of its addresses.
+// indexOf is the interface that has ip as one of its addresses. Listing the adapters with their
+// addresses (GetAdaptersAddresses) is the slowest thing the tray did while idle, so the table is kept
+// and only listed again for an address it doesn't have, or after AddressesChanged.
 func indexOf(ip net.IP) (int, bool) {
+	addrIndex.mu.Lock()
+	defer addrIndex.mu.Unlock()
+	key := ip.String()
+	if idx, ok := addrIndex.m[key]; ok {
+		return idx, idx > 0
+	}
+	if addrIndex.m != nil && time.Since(addrIndex.at) < addrRelist {
+		return 0, false // listed moments ago: an address still unknown isn't one of ours
+	}
+	addrIndex.m, addrIndex.at = map[string]int{}, time.Now()
 	ifs, err := net.Interfaces()
 	if err != nil {
 		return 0, false
@@ -39,12 +53,33 @@ func indexOf(ip net.IP) (int, bool) {
 	for _, ifc := range ifs {
 		addrs, _ := ifc.Addrs()
 		for _, a := range addrs {
-			if n, ok := a.(*net.IPNet); ok && n.IP.Equal(ip) {
-				return ifc.Index, true
+			if n, ok := a.(*net.IPNet); ok {
+				addrIndex.m[n.IP.String()] = ifc.Index
 			}
 		}
 	}
+	if idx, ok := addrIndex.m[key]; ok {
+		return idx, true
+	}
+	addrIndex.m[key] = 0 // not one of ours: don't list again for it until something changes
 	return 0, false
+}
+
+// addrRelist is the least time between two listings for unknown addresses.
+const addrRelist = 10 * time.Second
+
+var addrIndex struct {
+	mu sync.Mutex
+	m  map[string]int // address -> interface index; 0 = not on any adapter
+	at time.Time
+}
+
+// AddressesChanged makes the next PrimaryIndex list the adapters' addresses again: the tray calls it when
+// an adapter comes or goes or its addresses change.
+func AddressesChanged() {
+	addrIndex.mu.Lock()
+	addrIndex.m = nil
+	addrIndex.mu.Unlock()
 }
 
 // RouteCosts ranks the adapters that have a default route, by interface index, in the order Windows

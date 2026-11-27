@@ -14,6 +14,12 @@ func numberCases() []string {
 	for i := 10; i < 1000; i++ {
 		out = append(out, fmt.Sprint(i))
 	}
+	for i := 10; i < 100; i++ {
+		out = append(out, fmt.Sprintf("%d.%dG", i/10, i%10))
+	}
+	for i := 10; i < 100; i++ {
+		out = append(out, fmt.Sprintf("%dG", i))
+	}
 	return append(out, "-")
 }
 

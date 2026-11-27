@@ -91,5 +91,6 @@ func cmdTray(args []string) {
 		os.Exit(0)
 	}()
 	_ = startOff // paused is the default either way; only -on starts merging
+	profileCPU()
 	tray.Run(t, sched, bal, c.stateDir, version, *startOn, *autoPause, ready)
 }

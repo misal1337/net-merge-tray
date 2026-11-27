@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"math"
 	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"unicode/utf16"
@@ -295,10 +298,26 @@ func shellNotify(command uintptr, nid *notifyIconData) bool {
 // two-row picture.
 func speedIconWindows(down, up string, merging, dark bool, size int) *image.NRGBA {
 	ink := speedInk(merging, dark)
-	if img := winmenu.NumberImage(speedNumber(down), size, ink.R, ink.G, ink.B); img != nil {
+	if img := winmenu.NumberImage(speedText(down), size, ink.R, ink.G, ink.B); img != nil {
 		return img
 	}
 	return speedIconImage(down, up, merging, dark, size)
+}
+
+// speedText is the download as the icon shows it, in Mbit/s as the tray writes it ("7.0", "79", "126"),
+// and from 1000 up in Gbit/s with a G: "1.2G" up to 9.9, then "10G", "25G". The pixel icon stops at 999,
+// which was all a merged connection over 1 Gbit/s ever showed.
+func speedText(down string) string {
+	v, err := strconv.ParseFloat(strings.TrimSpace(down), 64)
+	switch {
+	case err != nil:
+		return speedNumber(down)
+	case v >= 9950:
+		return strconv.FormatFloat(math.Round(v/1000), 'f', 0, 64) + "G"
+	case v >= 999.5:
+		return strconv.FormatFloat(math.Round(v/100)/10, 'f', 1, 64) + "G"
+	}
+	return speedNumber(down)
 }
 
 // hiconFromImage makes an icon from a picture. Windows reads it as a PNG, which keeps the soft edges. The

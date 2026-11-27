@@ -13,7 +13,7 @@ import (
 // in the ink asked for.
 func TestNativeSpeedIconFits(t *testing.T) {
 	for _, size := range []int{16, 20, 24, 32} {
-		for _, s := range []string{"7.0", "79", "126", "999", "0.3", "-"} {
+		for _, s := range []string{"7.0", "79", "126", "999", "0.3", "-", "1234", "9949", "12000"} {
 			img := speedIconWindows(s, "1.0", true, true, size)
 			if img.Bounds().Dx() != size || img.Bounds().Dy() != size {
 				t.Fatalf("%q at %d: picture is %v", s, size, img.Bounds())
@@ -27,6 +27,18 @@ func TestNativeSpeedIconFits(t *testing.T) {
 			if ink == 0 {
 				t.Errorf("%q at %d: nothing drawn", s, size)
 			}
+		}
+	}
+}
+
+// From 1000 Mbit/s the icon switches to Gbit/s instead of stopping at 999.
+func TestSpeedTextGoesToGigabits(t *testing.T) {
+	for in, want := range map[string]string{
+		"0.3": "0.3", "7.0": "7.0", "79": "79", "999": "999", "1000": "1.0G", "1234": "1.2G",
+		"1950": "2.0G", "9949": "9.9G", "9950": "10G", "12000": "12G", "": "-",
+	} {
+		if got := speedText(in); got != want {
+			t.Errorf("speedText(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
@@ -52,7 +64,7 @@ func TestNativeSpeedIconPreview(t *testing.T) {
 	if dir == "" {
 		t.Skip("set SPEED_PREVIEW_DIR to save the preview")
 	}
-	numbers := []string{"0.3", "7.0", "79", "126", "999"}
+	numbers := []string{"0.3", "7.0", "79", "126", "999", "1234", "12000"}
 	sizes := []int{16, 20, 24, 32}
 	const zoom, gap = 8, 8
 	cellW := 32*zoom + gap

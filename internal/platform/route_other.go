@@ -7,3 +7,5 @@ package platform
 func PrimaryIndex() (int, bool) { return 0, false }
 
 func RouteCosts() map[int]uint32 { return nil }
+
+func AddressesChanged() {}
