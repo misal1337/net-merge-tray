@@ -46,7 +46,7 @@ func NumberImage(s string, size int, r, g, b uint8) *image.NRGBA {
 		}
 		num.fits[fk] = fit
 	}
-	img := num.render(s, size, fit, r, g, b)
+	img := num.render(s, size, fk, fit, r, g, b)
 	if img != nil {
 		if len(num.done) >= 512 { // a few days of different speeds: start again rather than grow
 			clear(num.done)
@@ -103,30 +103,80 @@ func (n *numberText) fit(s string, size int) (numberFit, bool) {
 	return numberFit{px, box}, true
 }
 
-// render draws s at the fitted size, centred in the square, on whole pixels so the strokes land where
-// DirectWrite put them.
-func (n *numberText) render(s string, size int, fit numberFit, r, g, b uint8) *image.NRGBA {
-	num, px, box := n, fit.px, fit.box
-	// It is drawn with the same room around it as when it was measured, then cut out: a layout as narrow
-	// as the icon would not draw the same.
-	pad := size * 2
-	w, h := size*6+pad*2, size*3+pad*2
-	x := math.Round((float64(size)-box.w())/2 - box.left)
-	y := math.Round((float64(size)-box.h())/2 - box.top)
-	cov := num.draw(s, px, w, h, float64(pad)+x, float64(pad)+y)
-	if cov == nil {
+// render puts s together from its characters, each drawn once by DirectWrite in its own place in the
+// number and kept: after the first few updates a new speed costs only adding up a few hundred bytes.
+// A character is drawn alone by drawing the number's shape with the others clear (see draw), so it lands
+// on the same fractional position, with the same antialiasing, as in the whole number. Where two
+// characters' soft edges meet they are combined the way Direct2D draws one over the other.
+func (n *numberText) render(s string, size int, fk fitKey, fit numberFit, r, g, b uint8) *image.NRGBA {
+	if len(s) != len(fk.shape) {
 		return nil
 	}
-	img := image.NewNRGBA(image.Rect(0, 0, size, size))
-	for py := 0; py < size; py++ {
-		for qx := 0; qx < size; qx++ {
-			if a := cov[(pad+py)*w+pad+qx]; a != 0 {
-				o := (py*size + qx) * 4
-				img.Pix[o], img.Pix[o+1], img.Pix[o+2], img.Pix[o+3] = r, g, b, a
+	cov := make([]byte, size*size)
+	for k := 0; k < len(s); k++ {
+		gk := glyphKey{fk, k, s[k]}
+		gl, ok := n.glyphs[gk]
+		if !ok {
+			text := []byte(fk.shape)
+			text[k] = s[k]
+			if gl = n.drawFitted(string(text), size, fit, k); gl == nil {
+				return nil
+			}
+			n.glyphs[gk] = gl
+		}
+		for i, a := range gl {
+			if a != 0 {
+				c := int(cov[i])
+				cov[i] = byte(c + int(a) - (c*int(a)+127)/255)
 			}
 		}
 	}
+	return coverageImage(cov, size, r, g, b)
+}
+
+// renderWhole draws all of s in one go, as DirectWrite would: what render must match (see the test).
+func (n *numberText) renderWhole(s string, size int, fit numberFit, r, g, b uint8) *image.NRGBA {
+	cov := n.drawFitted(s, size, fit, -1)
+	if cov == nil {
+		return nil
+	}
+	return coverageImage(cov, size, r, g, b)
+}
+
+// drawFitted draws text at the fitted size, centred in the square on whole pixels so the strokes land
+// where DirectWrite put them, and returns the square's coverage. It is drawn with the same room around it
+// as when it was measured, then cut out: a layout as narrow as the icon would not draw the same.
+func (n *numberText) drawFitted(text string, size int, fit numberFit, only int) []byte {
+	pad := size * 2
+	w, h := size*6+pad*2, size*3+pad*2
+	x := math.Round((float64(size)-fit.box.w())/2 - fit.box.left)
+	y := math.Round((float64(size)-fit.box.h())/2 - fit.box.top)
+	all := n.draw(text, fit.px, w, h, float64(pad)+x, float64(pad)+y, only)
+	if all == nil {
+		return nil
+	}
+	cov := make([]byte, size*size)
+	for py := 0; py < size; py++ {
+		copy(cov[py*size:(py+1)*size], all[(pad+py)*w+pad:])
+	}
+	return cov
+}
+
+func coverageImage(cov []byte, size int, r, g, b uint8) *image.NRGBA {
+	img := image.NewNRGBA(image.Rect(0, 0, size, size))
+	for i, a := range cov {
+		if a != 0 {
+			o := i * 4
+			img.Pix[o], img.Pix[o+1], img.Pix[o+2], img.Pix[o+3] = r, g, b, a
+		}
+	}
 	return img
+}
+
+type glyphKey struct {
+	fit  fitKey
+	slot int
+	ch   byte
 }
 
 // inkBox is where the drawn text has ink, in pixels from the layout's origin.
@@ -140,9 +190,11 @@ type numberText struct {
 	tried         bool
 	d2d, dw       *comObject
 	target, brush *comObject
+	clear, tnum   *comObject // a see-through brush, and the tabular-digits feature
 	family        string
 	fits          map[fitKey]numberFit
 	done          map[numberKey]*image.NRGBA
+	glyphs        map[glyphKey][]byte
 }
 
 var num numberText
@@ -152,7 +204,7 @@ func (n *numberText) init() bool {
 		return n.brush != nil
 	}
 	n.tried = true
-	n.fits, n.done = map[fitKey]numberFit{}, map[numberKey]*image.NRGBA{}
+	n.fits, n.done, n.glyphs = map[fitKey]numberFit{}, map[numberKey]*image.NRGBA{}, map[glyphKey][]byte{}
 	pD2D1CreateFactory.Call(0, uintptr(unsafe.Pointer(&iidD2DFactory)), 0, uintptr(unsafe.Pointer(&n.d2d)))
 	pDWriteCreateFactory.Call(0, uintptr(unsafe.Pointer(&iidDWFactory)), uintptr(unsafe.Pointer(&n.dw)))
 	if n.d2d == nil || n.dw == nil {
@@ -178,15 +230,29 @@ func (n *numberText) init() bool {
 	}
 	white := [4]float32{1, 1, 1, 1}
 	n.target.call(rtCreateSolidBrush, uintptr(unsafe.Pointer(&white)), 0, uintptr(unsafe.Pointer(&n.brush)))
+	clearInk := [4]float32{0, 0, 0, 0}
+	n.target.call(rtCreateSolidBrush, uintptr(unsafe.Pointer(&clearInk)), 0, uintptr(unsafe.Pointer(&n.clear)))
+	if n.dw.call(dwCreateTypography, uintptr(unsafe.Pointer(&n.tnum))) == 0 && n.tnum != nil {
+		const tnum = 't' | 'n'<<8 | 'u'<<16 | 'm'<<24
+		n.tnum.call(typographyAddFeature, tnum|1<<32) // DWRITE_FONT_FEATURE{tnum, 1}, by value
+	}
 	n.family = firstInstalledIn(n.dw, "Segoe UI Variable Display", "Segoe UI")
-	return n.brush != nil
+	return n.brush != nil && n.clear != nil
 }
+
+// vtable indexes used only here (dwrite.h).
+const (
+	dwCreateTypography     = 16
+	typographyAddFeature   = 3
+	layoutSetDrawingEffect = 38
+	layoutSetTypography    = 40
+)
 
 // measure draws s at px with room around it and reports where its ink is.
 func (n *numberText) measure(s string, px float64, size int) (inkBox, bool) {
 	pad := size * 2
 	w, h := size*6+pad*2, size*3+pad*2
-	cov := n.draw(s, px, w, h, float64(pad), float64(pad))
+	cov := n.draw(s, px, w, h, float64(pad), float64(pad), -1)
 	if cov == nil {
 		return inkBox{}, false
 	}
@@ -207,8 +273,10 @@ func (n *numberText) measure(s string, px float64, size int) (inkBox, bool) {
 }
 
 // draw renders s in white at px, its layout's origin at x, y, into a w x h frame, and returns each
-// pixel's coverage (the alpha, 0 to 255).
-func (n *numberText) draw(s string, px float64, w, h int, x, y float64) []byte {
+// pixel's coverage (the alpha, 0 to 255). only >= 0 draws only that character, the others laid out as usual
+// but painted with a clear brush, so it lands exactly where it does in the whole text. Digits are tabular
+// (the font's tnum feature): all as wide as each other, so a number keeps its width and its places.
+func (n *numberText) draw(s string, px float64, w, h int, x, y float64, only int) []byte {
 	const semibold, normalStyle, normalStretch = 600, 0, 5
 	var f *comObject
 	wfamily, _ := windows.UTF16PtrFromString(n.family)
@@ -227,6 +295,14 @@ func (n *numberText) draw(s string, px float64, w, h int, x, y float64) []byte {
 		return nil
 	}
 	defer l.release()
+	whole := uintptr(len(u)-1) << 32 // DWRITE_TEXT_RANGE{0, all}, passed by value
+	if n.tnum != nil {
+		l.call(layoutSetTypography, uintptr(unsafe.Pointer(n.tnum)), whole)
+	}
+	if only >= 0 {
+		l.call(layoutSetDrawingEffect, uintptr(unsafe.Pointer(n.clear)), whole)
+		l.call(layoutSetDrawingEffect, 0, uintptr(only)|1<<32)
+	}
 
 	frame := newDIB(w, h)
 	if frame == nil {
