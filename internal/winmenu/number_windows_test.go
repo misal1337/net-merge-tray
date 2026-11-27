@@ -33,22 +33,23 @@ func TestNumberFromCharactersMatchesWholeText(t *testing.T) {
 	for _, size := range []int{16, 20, 24, 32} {
 		worst, worstAt, off := 0, "", 0
 		for _, s := range numberCases() {
-			shape := []byte(s)
+			main, suffix := splitSuffix(s)
+			shape := []byte(main)
 			for i, c := range shape {
 				if c >= '0' && c <= '9' {
 					shape[i] = '0'
 				}
 			}
-			fk := fitKey{string(shape), size}
-			fit, ok := num.fits[fk]
+			fk := fitKey{string(shape) + suffix, size}
+			lay, ok := num.layouts[fk]
 			if !ok {
-				if fit, ok = num.fit(string(shape), size); !ok {
-					t.Fatalf("%q at %d: no fit", s, size)
+				if lay, ok = num.layout(string(shape), suffix, size); !ok {
+					t.Fatalf("%q at %d: no layout", s, size)
 				}
-				num.fits[fk] = fit
+				num.layouts[fk] = lay
 			}
-			a := num.render(s, size, fk, fit, 255, 255, 255)
-			b := num.renderWhole(s, size, fit, 255, 255, 255)
+			a := num.render(main, suffix, size, fk, lay, 255, 255, 255)
+			b := num.renderWhole(main, suffix, size, lay, 255, 255, 255)
 			if a == nil || b == nil {
 				t.Fatalf("%q at %d: not drawn", s, size)
 			}

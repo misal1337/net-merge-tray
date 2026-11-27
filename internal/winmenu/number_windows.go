@@ -29,24 +29,26 @@ func NumberImage(s string, size int, r, g, b uint8) *image.NRGBA {
 	if img, ok := num.done[key]; ok { // speeds repeat: the same picture is not drawn twice
 		return img
 	}
-	// Segoe UI's digits all have the same width, so the fitted size depends only on the number's shape:
-	// "126" and "999" are both "000". Fitting takes several drawings; it is done once per shape and size.
-	shape := []byte(s)
+	main, suffix := splitSuffix(s)
+	// Segoe UI's digits all have the same width (tabular, see draw), so the layout depends only on the
+	// number's shape: "126" and "999" are both "000". Fitting takes several drawings; it is done once per
+	// shape and size.
+	shape := []byte(main)
 	for i, c := range shape {
 		if c >= '0' && c <= '9' {
 			shape[i] = '0'
 		}
 	}
-	fk := fitKey{string(shape), size}
-	fit, ok := num.fits[fk]
+	fk := fitKey{string(shape) + suffix, size}
+	lay, ok := num.layouts[fk]
 	if !ok {
 		var good bool
-		if fit, good = num.fit(string(shape), size); !good {
+		if lay, good = num.layout(string(shape), suffix, size); !good {
 			return nil
 		}
-		num.fits[fk] = fit
+		num.layouts[fk] = lay
 	}
-	img := num.render(s, size, fk, fit, r, g, b)
+	img := num.render(main, suffix, size, fk, lay, r, g, b)
 	if img != nil {
 		if len(num.done) >= 512 { // a few days of different speeds: start again rather than grow
 			clear(num.done)
@@ -56,6 +58,14 @@ func NumberImage(s string, size int, r, g, b uint8) *image.NRGBA {
 	return img
 }
 
+// splitSuffix parts "1.3G" into the number and its unit letter, which is drawn small and raised.
+func splitSuffix(s string) (main, suffix string) {
+	if n := len(s); n > 1 && (s[n-1] < '0' || s[n-1] > '9') && s[n-1] != '.' && s[n-1] != '-' {
+		return s[:n-1], s[n-1:]
+	}
+	return s, ""
+}
+
 type numberKey struct {
 	s       string
 	size    int
@@ -63,28 +73,79 @@ type numberKey struct {
 }
 
 type fitKey struct {
-	shape string
+	shape string // the number's shape and its suffix, as "0.0G"
 	size  int
 }
 
-// numberFit is the font size a number's shape gets in a square, and where its ink then is.
+// numberFit is a font size, where the ink then is relative to the layout's origin, and where that origin
+// goes in the square: whole pixels, so the strokes land where DirectWrite put them.
 type numberFit struct {
-	px  float64
-	box inkBox
+	px     float64
+	box    inkBox
+	ox, oy float64
 }
 
-func (n *numberText) fit(s string, size int) (numberFit, bool) {
-	num := n
-	// Measure the ink at a first guess, scale the font to the square, and repeat until it settles:
-	// the strokes change a little with the size, so one step is not exact.
+// numberLayout is the number and, if it has one, its small raised suffix.
+type numberLayout struct {
+	main, suffix numberFit
+}
+
+// suffixHeight is how tall the raised suffix's ink is, against the number's.
+const suffixHeight = 0.6
+
+// layout fits a number's shape in the square: alone it is centred and as large as fits; with a suffix the
+// number is made as large as fits beside a small suffix whose top lines up with the number's.
+func (n *numberText) layout(shape, suffix string, size int) (numberLayout, bool) {
+	sz := float64(size)
+	if suffix == "" {
+		m, ok := n.fitIn(shape, sz, sz, size)
+		if !ok {
+			return numberLayout{}, false
+		}
+		m.ox = math.Round((sz-m.box.w())/2 - m.box.left)
+		m.oy = math.Round((sz-m.box.h())/2 - m.box.top)
+		return numberLayout{main: m}, true
+	}
+	gap := math.Max(1, math.Round(sz/16))
+	unit, ok := n.measure(suffix, sz, size) // its proportions, at the square's size
+	if !ok {
+		return numberLayout{}, false
+	}
+	var m, sf numberFit
+	sw := unit.w() * suffixHeight // a first guess of its width
+	for i := 0; i < 4; i++ {
+		if m, ok = n.fitIn(shape, sz-gap-sw, sz, size); !ok {
+			return numberLayout{}, false
+		}
+		sf.px = sz * suffixHeight * m.box.h() / unit.h()
+		if sf.box, ok = n.measure(suffix, sf.px, size); !ok {
+			return numberLayout{}, false
+		}
+		if math.Abs(sf.box.w()-sw) < 0.5 {
+			break
+		}
+		sw = sf.box.w()
+	}
+	left := math.Round((sz - (m.box.w() + gap + sf.box.w())) / 2)
+	m.ox = left - m.box.left
+	m.oy = math.Round((sz-m.box.h())/2 - m.box.top)
+	sf.ox = math.Round(left + m.box.w() + gap - sf.box.left)
+	sf.oy = math.Round(m.oy + m.box.top - sf.box.top) // tops level
+	return numberLayout{main: m, suffix: sf}, true
+}
+
+// fitIn finds the font size at which s's ink is as large as fits in maxW x maxH.
+func (n *numberText) fitIn(s string, maxW, maxH float64, size int) (numberFit, bool) {
+	// Measure the ink at a first guess, scale the font to the box, and repeat until it settles: the
+	// strokes change a little with the size, so one step is not exact.
 	px := float64(size)
 	var box inkBox
 	for i := 0; i < 5; i++ {
 		var ok bool
-		if box, ok = num.measure(s, px, size); !ok {
+		if box, ok = n.measure(s, px, size); !ok {
 			return numberFit{}, false
 		}
-		f := math.Min(float64(size)/box.w(), float64(size)/box.h())
+		f := math.Min(maxW/box.w(), maxH/box.h())
 		px *= f
 		if math.Abs(f-1) < 0.01 {
 			break
@@ -92,66 +153,86 @@ func (n *numberText) fit(s string, size int) (numberFit, bool) {
 	}
 	for i := 0; i < 40; i++ { // then make sure it fits: never cut off a digit
 		var ok bool
-		if box, ok = num.measure(s, px, size); !ok {
+		if box, ok = n.measure(s, px, size); !ok {
 			return numberFit{}, false
 		}
-		if box.w() <= float64(size) && box.h() <= float64(size) {
+		if box.w() <= maxW && box.h() <= maxH {
 			break
 		}
 		px -= 0.25
 	}
-	return numberFit{px, box}, true
+	return numberFit{px: px, box: box}, true
 }
 
-// render puts s together from its characters, each drawn once by DirectWrite in its own place in the
-// number and kept: after the first few updates a new speed costs only adding up a few hundred bytes.
-// A character is drawn alone by drawing the number's shape with the others clear (see draw), so it lands
-// on the same fractional position, with the same antialiasing, as in the whole number. Where two
+// render puts the number together from its characters, each drawn once by DirectWrite in its own place
+// in the number and kept: after the first few updates a new speed costs only adding up a few hundred
+// bytes. A character is drawn alone by drawing the number's shape with the others clear (see draw), so it
+// lands on the same fractional position, with the same antialiasing, as in the whole number. Where two
 // characters' soft edges meet they are combined the way Direct2D draws one over the other.
-func (n *numberText) render(s string, size int, fk fitKey, fit numberFit, r, g, b uint8) *image.NRGBA {
-	if len(s) != len(fk.shape) {
+func (n *numberText) render(main, suffix string, size int, fk fitKey, lay numberLayout, r, g, b uint8) *image.NRGBA {
+	shape := fk.shape[:len(fk.shape)-len(suffix)]
+	if len(main) != len(shape) {
 		return nil
 	}
 	cov := make([]byte, size*size)
-	for k := 0; k < len(s); k++ {
-		gk := glyphKey{fk, k, s[k]}
+	add := func(gk glyphKey, draw func() []byte) bool {
 		gl, ok := n.glyphs[gk]
 		if !ok {
-			text := []byte(fk.shape)
-			text[k] = s[k]
-			if gl = n.drawFitted(string(text), size, fit, k); gl == nil {
-				return nil
+			if gl = draw(); gl == nil {
+				return false
 			}
 			n.glyphs[gk] = gl
 		}
-		for i, a := range gl {
-			if a != 0 {
-				c := int(cov[i])
-				cov[i] = byte(c + int(a) - (c*int(a)+127)/255)
-			}
+		over(cov, gl)
+		return true
+	}
+	for k := 0; k < len(main); k++ {
+		text := []byte(shape)
+		text[k] = main[k]
+		if !add(glyphKey{fk, k, main[k]}, func() []byte { return n.drawFitted(string(text), size, lay.main, k) }) {
+			return nil
 		}
 	}
-	return coverageImage(cov, size, r, g, b)
-}
-
-// renderWhole draws all of s in one go, as DirectWrite would: what render must match (see the test).
-func (n *numberText) renderWhole(s string, size int, fit numberFit, r, g, b uint8) *image.NRGBA {
-	cov := n.drawFitted(s, size, fit, -1)
-	if cov == nil {
+	if suffix != "" && !add(glyphKey{fk, -1, suffix[0]}, func() []byte { return n.drawFitted(suffix, size, lay.suffix, -1) }) {
 		return nil
 	}
 	return coverageImage(cov, size, r, g, b)
 }
 
-// drawFitted draws text at the fitted size, centred in the square on whole pixels so the strokes land
-// where DirectWrite put them, and returns the square's coverage. It is drawn with the same room around it
-// as when it was measured, then cut out: a layout as narrow as the icon would not draw the same.
+// over draws coverage b over a, as Direct2D draws one character over another.
+func over(a, b []byte) {
+	for i, v := range b {
+		if v != 0 {
+			c := int(a[i])
+			a[i] = byte(c + int(v) - (c*int(v)+127)/255)
+		}
+	}
+}
+
+// renderWhole draws the number in one go, as DirectWrite would, and its suffix: what render must match
+// (see the test).
+func (n *numberText) renderWhole(main, suffix string, size int, lay numberLayout, r, g, b uint8) *image.NRGBA {
+	cov := n.drawFitted(main, size, lay.main, -1)
+	if cov == nil {
+		return nil
+	}
+	if suffix != "" {
+		sc := n.drawFitted(suffix, size, lay.suffix, -1)
+		if sc == nil {
+			return nil
+		}
+		over(cov, sc)
+	}
+	return coverageImage(cov, size, r, g, b)
+}
+
+// drawFitted draws text at fit's size and place and returns the square's coverage. It is drawn with the
+// same room around it as when it was measured, then cut out: a layout as narrow as the icon would not
+// draw the same.
 func (n *numberText) drawFitted(text string, size int, fit numberFit, only int) []byte {
 	pad := size * 2
 	w, h := size*6+pad*2, size*3+pad*2
-	x := math.Round((float64(size)-fit.box.w())/2 - fit.box.left)
-	y := math.Round((float64(size)-fit.box.h())/2 - fit.box.top)
-	all := n.draw(text, fit.px, w, h, float64(pad)+x, float64(pad)+y, only)
+	all := n.draw(text, fit.px, w, h, float64(pad)+fit.ox, float64(pad)+fit.oy, only)
 	if all == nil {
 		return nil
 	}
@@ -161,7 +242,6 @@ func (n *numberText) drawFitted(text string, size int, fit numberFit, only int) 
 	}
 	return cov
 }
-
 func coverageImage(cov []byte, size int, r, g, b uint8) *image.NRGBA {
 	img := image.NewNRGBA(image.Rect(0, 0, size, size))
 	for i, a := range cov {
@@ -192,7 +272,7 @@ type numberText struct {
 	target, brush *comObject
 	clear, tnum   *comObject // a see-through brush, and the tabular-digits feature
 	family        string
-	fits          map[fitKey]numberFit
+	layouts       map[fitKey]numberLayout
 	done          map[numberKey]*image.NRGBA
 	glyphs        map[glyphKey][]byte
 }
@@ -204,7 +284,7 @@ func (n *numberText) init() bool {
 		return n.brush != nil
 	}
 	n.tried = true
-	n.fits, n.done, n.glyphs = map[fitKey]numberFit{}, map[numberKey]*image.NRGBA{}, map[glyphKey][]byte{}
+	n.layouts, n.done, n.glyphs = map[fitKey]numberLayout{}, map[numberKey]*image.NRGBA{}, map[glyphKey][]byte{}
 	pD2D1CreateFactory.Call(0, uintptr(unsafe.Pointer(&iidD2DFactory)), 0, uintptr(unsafe.Pointer(&n.d2d)))
 	pDWriteCreateFactory.Call(0, uintptr(unsafe.Pointer(&iidDWFactory)), uintptr(unsafe.Pointer(&n.dw)))
 	if n.d2d == nil || n.dw == nil {
