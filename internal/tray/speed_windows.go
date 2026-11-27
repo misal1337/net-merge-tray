@@ -13,6 +13,8 @@ import (
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
+
+	"net-merge/internal/winmenu"
 )
 
 // The speed icon is a second notification-area icon, beside the app's. It is not systray's: systray.SetIcon
@@ -237,7 +239,7 @@ func (s *speedIcon) apply() {
 	if s.added && key == s.shown {
 		return
 	}
-	h := hiconFromImage(speedIconImage(w.down, w.up, w.merging, dark, size))
+	h := hiconFromImage(speedIconWindows(w.down, w.up, w.merging, dark, size))
 	if h == 0 {
 		return // keep the icon that is there
 	}
@@ -285,6 +287,18 @@ func (s *speedIcon) notifyData(icon uintptr, tip string) notifyIconData {
 func shellNotify(command uintptr, nid *notifyIconData) bool {
 	r, _, _ := pShellNotifyIcon.Call(command, uintptr(unsafe.Pointer(nid)))
 	return r != 0
+}
+
+// speedIconWindows is our fork's speed icon: only the download, one number as large as the icon allows, in
+// Windows 11's font (Segoe UI Variable through DirectWrite). Two rows of 6-pixel digits were too small
+// to read on the taskbar. The upload is still in the tooltip. Without DirectWrite it falls back on the
+// two-row picture.
+func speedIconWindows(down, up string, merging, dark bool, size int) *image.NRGBA {
+	ink := speedInk(merging, dark)
+	if img := winmenu.NumberImage(speedNumber(down), size, ink.R, ink.G, ink.B); img != nil {
+		return img
+	}
+	return speedIconImage(down, up, merging, dark, size)
 }
 
 // hiconFromImage makes an icon from a picture. Windows reads it as a PNG, which keeps the soft edges. The
