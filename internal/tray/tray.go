@@ -532,10 +532,7 @@ func (u *trayUI) refreshMenu(on bool, live []engine.SlotStats, offLooks map[stri
 			r.Show()
 			u.lastRows[i] = txt
 		}
-		kind := u.kinds[s.Name]
-		if kind == "" {
-			kind = nics.Unknown
-		}
+		kind := rowKind(u.kinds, s)
 		if kind != u.lastKinds[i] {
 			setAdapterIcon(r, kind)
 			u.lastKinds[i] = kind
@@ -568,6 +565,19 @@ func (u *trayUI) refreshKinds(live []engine.SlotStats) {
 		u.kinds = nics.AdapterKinds()
 		platform.AddressesChanged() // PrimaryIndex's address table is out of date
 	}
+}
+
+// rowKind is the icon of an adapter's row. The driver and description decide it, except for a link
+// the scheduler treats as a phone: an iPhone hotspot joined over Wi-Fi (found by its address) or an
+// adapter named with -phone, which its driver doesn't reveal.
+func rowKind(kinds map[string]nics.Kind, s engine.SlotStats) nics.Kind {
+	if s.Phone {
+		return nics.Phone
+	}
+	if k := kinds[s.Name]; k != "" {
+		return k
+	}
+	return nics.Unknown
 }
 
 // Windows 11 shows only the first 64 characters of a tray tooltip (measured: the text stopped mid-
