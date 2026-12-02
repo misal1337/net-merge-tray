@@ -121,7 +121,8 @@ func iconForItem(title string, hasSub bool, kind string) string {
 		return iconCool
 	case title == "Start at Sign-In":
 		return iconPerson
-	case strings.HasSuffix(title, "(Update Available)"):
+	case strings.HasSuffix(title, "(Update Available)"),
+		strings.HasPrefix(title, "Update to "), strings.HasPrefix(title, "Updating to "): // this fork's update row
 		return iconDownload
 	case title == "Show Speed":
 		return iconSpeed

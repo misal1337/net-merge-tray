@@ -14,6 +14,7 @@ import (
 	"net-merge/internal/state"
 	"net-merge/internal/tray"
 	"net-merge/internal/tun"
+	"net-merge/internal/update"
 )
 
 func cmdTray(args []string) {
@@ -24,6 +25,7 @@ func cmdTray(args []string) {
 	startOn := fs.Bool("on", false, "start merging at once (default: start paused, until Start merging is clicked)")
 	startOff := fs.Bool("off", true, "start paused; the default, kept for older shortcuts")
 	autoPause := fs.Bool("auto-pause", true, "pause by itself when fewer than two connections work, and resume when two do (pausing by hand always wins)")
+	updated := fs.Bool("updated", false, "started by the tray's own update: wait for the old copy to exit first")
 	fs.Parse(args)
 
 	if !platform.IsAdmin() {
@@ -37,6 +39,12 @@ func cmdTray(args []string) {
 		fmt.Println("Approve the admin prompt. Look for the net-merge icon in the system tray (^ overflow arrow) or menu bar.")
 		return
 	}
+	if *updated { // the copy that installed this one is still turning off and exiting
+		for i := 0; i < 150 && platform.InstanceRunning(); i++ {
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	update.CleanOld() // the files an update replaced, once the old copy has let go of them
 	if !platform.SingleInstance() {
 		fmt.Println("net-merge is already running.")
 		return

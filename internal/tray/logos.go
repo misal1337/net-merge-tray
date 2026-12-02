@@ -25,7 +25,7 @@ import (
 )
 
 // Each adapter's row shows its internet provider's logo. The provider is found from the adapter's
-// public address, asked through that adapter, and the logo is the one logo set publishes per ASN.
+// public address, asked through that adapter, and the logo comes from a per-ASN logo set.
 const logoURL = "https://static.ui.com/asn/%d_101x101.png"
 
 const (
@@ -35,7 +35,7 @@ const (
 	logoMaxBytes = 1 << 20
 )
 
-// errNoLogo is a provider logo set has no logo for: the adapter keeps its plain icon, with no retry.
+// errNoLogo is a provider the logo set has no logo for: the adapter keeps its plain icon, with no retry.
 var errNoLogo = errors.New("no logo for this ASN")
 
 var errMissing = errors.New("not found")
@@ -301,7 +301,7 @@ func fetchLogo(ctx context.Context, asn int) (image.Image, error) {
 		}
 	}
 	b, err := get(ctx, &http.Client{Timeout: logoTimeout}, fmt.Sprintf(logoURL, asn))
-	if errors.Is(err, errMissing) { // static.ui.com answers 403 or 404 for an ASN it has no logo for
+	if errors.Is(err, errMissing) { // the logo server answers 403 or 404 for an ASN it has no logo for
 		return nil, errNoLogo
 	}
 	if err != nil {

@@ -1,4 +1,5 @@
-// Package update asks GitHub for the newest release, so the tray menu can point at a newer version.
+// Package update asks GitHub for the newest release of the tray, and installs it in place of the running
+// one (install.go).
 package update
 
 import (
@@ -12,14 +13,65 @@ import (
 	"time"
 )
 
-// Repo is where releases are read from.
-const Repo = "net-merge/net-merge"
+// Repo is where releases are read from: this fork's own.
+const Repo = "misal1337/net-merge-tray"
 
-// ReleasesURL is what the tray opens: GitHub redirects it to the newest release.
+// ReleasesURL is the newest release's page: GitHub redirects it there.
 const ReleasesURL = "https://github.com/" + Repo + "/releases/latest"
 
-// ChangelogURL is where an update is offered: what changed, with the download on top.
-const ChangelogURL = "https://net-merge.org/changelog"
+// Asset is the release file an update is installed from: the tray exe and wintun.dll in one zip.
+const Asset = "net-merge-tray.zip"
+
+// Release is the newest release: its tag, and the zip's download address and SHA-256 as GitHub gives them.
+type Release struct {
+	Tag    string
+	URL    string // the asset's API address: unique to this upload, where a browser address can be cached
+	SHA256 string // lower-case hex
+}
+
+// LatestRelease returns the newest release with its zip. It fails when the release has no zip or GitHub
+// gives no SHA-256 for it, since an update must never be installed unchecked.
+func LatestRelease(ctx context.Context) (Release, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiBase+"/repos/"+Repo+"/releases/latest", nil)
+	if err != nil {
+		return Release{}, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "net-merge-tray")
+	resp, err := client.Do(req)
+	if err != nil {
+		return Release{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return Release{}, fmt.Errorf("github: %s", resp.Status)
+	}
+	var rel struct {
+		TagName string `json:"tag_name"`
+		Assets  []struct {
+			Name   string `json:"name"`
+			URL    string `json:"url"`
+			Digest string `json:"digest"`
+		} `json:"assets"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&rel); err != nil {
+		return Release{}, err
+	}
+	if rel.TagName == "" {
+		return Release{}, fmt.Errorf("github: no tag_name in the release")
+	}
+	for _, a := range rel.Assets {
+		if a.Name != Asset {
+			continue
+		}
+		sum, ok := strings.CutPrefix(a.Digest, "sha256:")
+		if !ok || len(sum) != 64 || a.URL == "" {
+			return Release{}, fmt.Errorf("github: %s in %s has no SHA-256", Asset, rel.TagName)
+		}
+		return Release{Tag: rel.TagName, URL: a.URL, SHA256: strings.ToLower(sum)}, nil
+	}
+	return Release{}, fmt.Errorf("github: %s has no %s", rel.TagName, Asset)
+}
 
 var (
 	client  = &http.Client{Timeout: 8 * time.Second}
