@@ -83,12 +83,6 @@ type trayUI struct {
 	prefs        state.Prefs
 	expands      chan expand
 	lastExpand   [trayRows]string  // the adapter each row's details were last opened or closed for
-	dnsApplied   map[string]string // the DNS each adapter was given, as dnsFor's key
-	dnsTouched   map[string]bool   // DNS picked for it in this run: Automatic is written out too
-	rowDNS       [trayRows]*rowDNS
-	lastRowDNS   [trayRows]string
-	rowDNSClicks chan rowDNSClick
-	ipSubmits    chan ipSubmit
 
 	updateItem  *menuItem // "Update to vX.Y", shown once a newer release is out (Windows), else nil
 	newRelease  chan update.Release
@@ -137,9 +131,6 @@ func (u *trayUI) setupMenu() *menuItem {
 		logx.Printf("warning: settings: %v\n", err) // the defaults are used
 	}
 	u.expands = make(chan expand, trayRows)
-	u.rowDNSClicks = make(chan rowDNSClick, trayRows)
-	u.ipSubmits = make(chan ipSubmit, 1)
-	u.dnsApplied, u.dnsTouched = map[string]string{}, map[string]bool{}
 	u.offClicks = make(chan int, trayRows)
 	u.switched = make(chan switchDone, trayRows)
 	u.offSince, u.enabling, u.switching = map[string]time.Time{}, map[string]enablingAdapter{}, map[string]bool{}
@@ -170,7 +161,6 @@ func (u *trayUI) setupMenu() *menuItem {
 			u.limitPreset[i] = append(u.limitPreset[i], addLimit(mbitPerSec, limitText(mbitPerSec)))
 		}
 		u.limitUnlim[i] = addLimit(0, "Unlimited")
-		u.addRowDNS(r, i)
 		u.offItem[i] = addToggle(r)
 		go func() {
 			for range u.offItem[i].ClickedCh {
@@ -281,12 +271,6 @@ func (u *trayUI) onReady() {
 				}
 			case e := <-u.expands:
 				u.rememberExpand(e)
-			case c := <-u.rowDNSClicks:
-				u.rowDNSClick(c)
-				u.refresh()
-			case s := <-u.ipSubmits:
-				u.saveIPSettings(s)
-				u.refresh()
 			case row := <-u.offClicks:
 				u.toggleAdapter(u.rowNames[row])
 				u.refresh()
@@ -484,15 +468,6 @@ func (u *trayUI) refreshMenu(on bool, live []engine.SlotStats, offLooks map[stri
 		shownNames[i] = u.shownName(s.Name, autos[i])
 	}
 
-	if u.prefs.DNS != "" {
-		names := make([]string, len(live))
-		for i, s := range live {
-			names[i] = s.Name
-		}
-		u.migrateGlobalDNS(names)
-	}
-	u.applyDNS() // an adapter that just came back gets its DNS servers too
-
 	for i, r := range u.rows {
 		name := ""
 		if i < len(live) {
@@ -501,9 +476,6 @@ func (u *trayUI) refreshMenu(on bool, live []engine.SlotStats, offLooks map[stri
 		if name != u.lastExpand[i] { // the row now shows another adapter: open it as that one was left
 			setExpanded(r, name != "" && u.prefs.Expanded[name])
 			u.lastExpand[i] = name
-		}
-		if name != "" {
-			u.showRowDNS(i, name, live[i].Present && !live[i].Disabled)
 		}
 		if i >= len(live) {
 			if u.lastRows[i] != "" {

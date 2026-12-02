@@ -198,7 +198,6 @@ func formatsFor(dpi int) textFormats {
 		icon:    newFormat(icons, dipChevron*scale),
 		rowIcon: newFormat(icons, dipIconBox*scale),
 		small:   newFormat(icons, dipBtnGlyph*scale),
-		title:   newFormatW(firstInstalled("Segoe UI Variable Display", "Segoe UI"), dipTitleFont*scale, semibold),
 		strong:  newFormatW(body, dipFont*scale, semibold),
 		center:  newFormat(body, dipFont*scale),
 		wrap:    newFormat(body, dipFont*scale),

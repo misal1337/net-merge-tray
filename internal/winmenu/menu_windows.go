@@ -1387,13 +1387,6 @@ func wndProc(hwnd, message, wParam, lParam uintptr) uintptr {
 			dirtyQueued.Store(false)
 			refresh()
 			return 0
-		case wmAppDialog:
-			dismiss()
-			openDialog()
-			return 0
-		case wmAppDialogDone:
-			dialogDone()
-			return 0
 		case wmTimer:
 			if wParam == timerClosing {
 				closingTick()

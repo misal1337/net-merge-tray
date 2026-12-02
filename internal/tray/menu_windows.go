@@ -175,22 +175,6 @@ func expandedCh(row *menuItem) <-chan bool { return row.w.ExpandedCh }
 // setExpanded opens or closes an adapter's details as the user left them.
 func setExpanded(row *menuItem, open bool) { row.w.SetExpanded(open) }
 
-// showIPDialog opens the IP settings window.
-func showIPDialog(d ipDialog) {
-	f := d.form
-	winmenu.ShowIPDialog(winmenu.IPDialog{
-		Title: d.title, Subtitle: d.subtitle,
-		IPAuto: f.IPAuto, IP: f.IP, Mask: f.Mask, Gateway: f.Gateway,
-		DNSAuto: f.DNSAuto, DNS1: f.DNS1, DNS2: f.DNS2,
-		DNSAutoNote: d.dnsAutoNote, FocusDNS: d.focusDNS,
-		Validate: func(v winmenu.IPValues) string { return d.validate(ipForm(v)) },
-		Submit:   func(v winmenu.IPValues) { d.submit(ipForm(v)) },
-	})
-}
-
-// dialogDone closes the IP settings window, or shows why it couldn't save.
-func dialogDone(errText string) { winmenu.DialogDone(errText) }
-
 // addSubSeparator puts a dividing line in a submenu.
 func addSubSeparator(it *menuItem) { it.AddSubSeparator() }
 

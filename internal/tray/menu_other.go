@@ -38,8 +38,6 @@ func setDetails(*menuItem, string, []string) {}
 func expandedCh(*menuItem) <-chan bool { return nil }
 func setExpanded(*menuItem, bool)      {}
 func addSubSeparator(*menuItem)        {}
-func showIPDialog(ipDialog)            {}
-func dialogDone(string)                {}
 
 func addRename(*menuItem) (*menuItem, <-chan string)      { return nil, nil }
 func setRenameText(*menuItem, string, string)             {}
