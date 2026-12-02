@@ -8,14 +8,14 @@ import (
 	"net-merge/internal/update"
 )
 
-// The tray updates itself from this fork's GitHub releases. It asks shortly after it starts and then every 6
-// hours; a newer release shows an "Update to vX.Y" row above Quit, and clicking it downloads the release,
+// The tray updates itself from this fork's GitHub releases. It asks shortly after it starts and then once a
+// day; a newer release shows an "Update to vX.Y" row above Quit, and clicking it downloads the release,
 // checks its SHA-256, puts the new exe in place of this one and restarts the tray, merging again if it was.
 // Nothing is installed without that click.
 
 const (
 	updateFirst = 30 * time.Second // after start: at sign-in the network is often not up at once
-	updateEvery = 6 * time.Hour    // releases are rare, and GitHub rate-limits anonymous requests
+	updateEvery = 24 * time.Hour   // once a day: releases are rare
 	updateRetry = 2 * time.Minute  // first wait after a failed check, doubled up to updateMax
 	updateMax   = 30 * time.Minute
 )
