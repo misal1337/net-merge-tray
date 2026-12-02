@@ -126,9 +126,9 @@ func iconForItem(title string, hasSub bool, kind string) string {
 		return iconDownload
 	case title == "Show Speed":
 		return iconSpeed
-	case title == "Check For Updates":
+	case title == "Check For Updates", title == "Checking for Updates…": // the latter is this fork's row
 		return iconSync
-	case title == "dev", isVersion(title):
+	case title == "dev", isVersion(title), strings.HasPrefix(title, "Version "):
 		return iconInfo
 	case title == "Quit":
 		return iconPower

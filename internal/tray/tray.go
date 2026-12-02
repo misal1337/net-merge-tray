@@ -84,8 +84,9 @@ type trayUI struct {
 	expands      chan expand
 	lastExpand   [trayRows]string  // the adapter each row's details were last opened or closed for
 
-	updateItem  *menuItem // "Update to vX.Y", shown once a newer release is out (Windows), else nil
-	newRelease  chan update.Release
+	updateItem  *menuItem // the version / "Update to vX.Y" row (Windows), else nil
+	checked     chan checkResult
+	checkNow    chan struct{}
 	installDone chan error
 	offer       update.Release // the newer release the row offers
 	updating    bool           // its download and install are running
@@ -189,8 +190,8 @@ func (u *trayUI) setupMenu() *menuItem {
 	}
 	addSeparator()
 	// Our fork names each adapter after its provider with a logo (logos.go), so upstream's Show ISP
-	// Names row and its lookups are left out, as are the version and Check For Updates rows (this fork offers
-	// its own updates with a row of its own above Quit, see update.go).
+	// Names row and its lookups are left out, as are upstream's version and Check For Updates rows (this fork has one row of its own above Quit for its
+	// version and updates, see update.go).
 	u.v6Item = addMenuItemCheckbox("Use All Adapters", "Ticked: apps are pushed to IPv4 so every adapter is used. Unticked: IPv6 is allowed and funnels onto the adapters that have it.", u.bal.V6Mode() == engine.V6Auto)
 	u.autoItem = addMenuItemCheckbox("Auto-Pause", "Pauses merging by itself when fewer than two connections have internet, and starts it again when a second one works. Pausing or starting by hand always wins.", u.ap.enabled)
 	u.signInItem = addMenuItemCheckbox("Start at Sign-In", "Starts net-merge when you sign in, with no password or admin prompt.", platform.AutostartEnabled())
@@ -202,9 +203,8 @@ func (u *trayUI) setupMenu() *menuItem {
 	}
 	u.toggleItem = addMenuItem("Start Merging", "")
 	if selfUpdates {
-		u.newRelease, u.installDone = make(chan update.Release, 1), make(chan error, 1)
-		u.updateItem = addMenuItem(updateTitle("v0.0", false, false), updateTip)
-		u.updateItem.Hide() // until a newer release is found
+		u.checked, u.checkNow, u.installDone = make(chan checkResult, 1), make(chan struct{}, 1), make(chan error, 1)
+		u.updateItem = addMenuItem(versionTitle(u.version, checkNone), versionTip)
 	}
 	quit := addMenuItem("Quit", "Turns system-wide mode off and exits")
 	for it, name := range map[*menuItem]string{
@@ -300,10 +300,10 @@ func (u *trayUI) onReady() {
 				} else {
 					u.applyLimit(u.rowNames[c.row], c.mbitPerSec)
 				}
-			case rel := <-u.newRelease:
-				u.offerUpdate(rel)
+			case r := <-u.checked:
+				u.showCheck(r)
 			case <-u.updateClicks():
-				u.startUpdate()
+				u.rowClicked()
 			case err := <-u.installDone:
 				if u.finishUpdate(err) {
 					systray.Quit() // the new exe waits for this one to exit, then takes over

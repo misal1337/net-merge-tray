@@ -24,6 +24,14 @@ func TestRelaunchArgs(t *testing.T) {
 	}
 }
 
+func TestVersionTitles(t *testing.T) {
+	got := []string{versionTitle("1.4", checkNone), versionTitle("v1.4", checkCurrent), versionTitle("1.4", checkRunning), versionTitle("1.4", checkFailed)}
+	want := []string{"Version 1.4", "Version 1.4 · Up to Date", "Checking for Updates…", "Version 1.4 · Couldn't Check (Click to Retry)"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("titles = %q", got)
+	}
+}
+
 func TestUpdateTitlesGetTheDownloadIcon(t *testing.T) {
 	got := []string{updateTitle("v1.4", false, false), updateTitle("v1.4", true, false), updateTitle("v1.4", false, true)}
 	want := []string{"Update to v1.4", "Updating to v1.4…", "Update to v1.4 (Failed, Click to Retry)"}
