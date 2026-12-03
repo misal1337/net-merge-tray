@@ -52,3 +52,11 @@ Invoke-Native 'inno setup' { & $iscc @isccArgs installer\net-merge.iss }
 $portable = "dist\net-merge-$Version-portable.zip"
 Compress-Archive -Path dist\net-merge.exe, dist\net-merge-tray.exe, dist\wintun.dll, dist\wintun-LICENSE.txt, LICENSE, THIRD-PARTY-NOTICES.md, README.md -DestinationPath $portable
 Get-ChildItem dist\net-merge-setup-$Version.exe, $portable | ForEach-Object { '{0}  {1:N1} MB' -f $_.Name, ($_.Length / 1MB) }
+
+# On the maintainer's PC (not in CI, which reads dist\): the outputs go to release\unsigned.
+if (-not $env:GITHUB_ACTIONS) {
+    if (Test-Path release\unsigned) { Remove-Item release\unsigned -Recurse -Force }
+    New-Item -ItemType Directory -Force release | Out-Null
+    Move-Item dist release\unsigned
+    'outputs in release\unsigned'
+}

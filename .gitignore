@@ -4,3 +4,4 @@ dist/
 result
 *.syso
 .DS_Store
+release/
