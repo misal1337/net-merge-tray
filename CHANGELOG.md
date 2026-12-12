@@ -3,6 +3,55 @@
 What changed in each release. Each version's section becomes its GitHub release notes, so add the
 entry here before pushing a version tag.
 
+## [0.4.5] - 2026-12-10
+
+### Changed
+- **Provider names come from net-merge's own lookup.** The tray asks
+  [isp-api.net-merge.org](https://github.com/net-merge/isp-api), which is open source, keeps no logs and
+  stores no addresses, instead of `ipwho.is` and `ipinfo.io`. Nothing else is asked. Requests to it pass
+  through Cloudflare.
+
+### Fixed
+- **Windows: the tray menu stays open when you open it from the hidden-icons area** (the ^ button). That
+  panel took the focus back just after the menu opened, so the menu closed itself (#114).
+
+### Security
+- **Windows: Start at sign-in no longer passes its task through the Temp folder.** Another program running
+  as you could have swapped the file before Windows read it with admin rights. It is written next to
+  net-merge now.
+- **Windows: the adapter settings net-merge restores after a crash are checked** before they are given to
+  `netsh`, so a changed file in the Temp folder cannot pass anything else to it.
+
+## [0.4.4] - 2026-12-10
+
+### Fixed
+- **Memory and CPU no longer climb over hours of merging.** Since 0.4.2, a connection the app had
+  finished with stayed open for good when the server neither answered nor closed it, and over hours
+  these piled up to gigabytes of memory. Such a connection now ends 60 seconds after the last data,
+  as before 0.4.2, while a download the app is still reading keeps going (#119).
+- **An adapter that is unplugged and plugged back in is used again.** It can come back under a new
+  interface number while an old connection still holds it, and net-merge kept sending new
+  connections to the old number. Thanks @RubberDuck-OpenSourceTeam (#117).
+- **Nix: the flake builds again.** Its Go module hash was not updated with 0.4.3's dependency
+  update, so building 0.4.3 with Nix failed.
+
+## [0.4.3] - 2026-12-08
+
+### Fixed
+- **Windows: the "open TUN" error no longer blames `wintun.dll`.** net-merge checks the DLL before this
+  step, so the error now says Windows could not create the virtual adapter and points to the fix.
+- **Windows: merging works again after a PC optimizer turned off the Network Setup Service.** Windows
+  needs that service to set up net-merge's virtual adapter, so net-merge now sets it back to its
+  Windows default (manual) when it finds it disabled, instead of failing with "open TUN" (#90).
+- **Windows: a setting for the plain tray menu.** Some remote desktop and streaming tools close the
+  Windows 11 style menu as soon as it opens (#114). `"plain_menu": true` in `settings.json` opens the
+  plain Windows menu instead (see Troubleshooting), and `net-merge.log` now says why the menu closed when
+  it closes within a second of opening.
+
+### Security
+- **Built with Go 1.27.4 and `golang.org/x/net` 0.62.0**, which fix the HTTP/2, TLS and certificate
+  advisories reported in #116. `govulncheck` finds none left.
+
 ## [0.4.2] - 2026-11-28
 
 ### Fixed

@@ -33,8 +33,7 @@
   <a href="https://github.com/net-merge/net-merge/releases"><img src="https://img.shields.io/github/downloads/net-merge/net-merge/total" alt="Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/net-merge/net-merge" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-blue" alt="Windows, macOS, Linux and Android">
-  <a href="https://buymeacoffee.com/rohit267"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-rohit267-FFDD00?logo=buymeacoffee&logoColor=black" alt="Buy me a coffee"></a>
-  <a href="https://paypal.me/champdev"><img src="https://img.shields.io/badge/Donate-PayPal-00457C?logo=paypal&logoColor=white" alt="Donate with PayPal"></a>
+  <a href="https://ko-fi.com/champdev"><img src="https://img.shields.io/badge/Ko--fi-champdev-FF5E5B?logo=kofi&logoColor=white" alt="Support on Ko-fi"></a>
 </p>
 
 <p align="center">
@@ -61,7 +60,7 @@ A real test with Wi-Fi + an Android USB tether + an iPhone hotspot, 9 downloads 
 ## Adapter icons and names
 
 The tray menu shows a Wi-Fi, Ethernet, phone/USB tether or generic icon beside each adapter.
-**Show ISP Names** is on by default. The tray asks `ipwho.is` (or `ipinfo.io` if that fails) through each adapter; the service receives that adapter's public IP. The ISP name is cached until the adapter disappears or its address changes. No logos are downloaded. Untick it to stop the lookups; untick and tick it to retry a failed one. The Windows installer asks too (silent install: `/MERGETASKS=!ispnames`), and `net-merge isp-names off` does the same from a terminal (on a Mac, with `sudo`).
+**Show ISP Names** is on by default. The tray asks [isp-api.net-merge.org](https://github.com/net-merge/isp-api), net-merge's own open-source lookup that keeps no logs, through each adapter; it sees that adapter's public IP. The ISP name is cached until the adapter disappears or its address changes. No logos are downloaded. Untick it to stop the lookups; untick and tick it to retry a failed one. The Windows installer asks too (silent install: `/MERGETASKS=!ispnames`), and `net-merge isp-names off` does the same from a terminal (on a Mac, with `sudo`).
 
 Give an adapter a display name with `net-merge alias "Ethernet 5" "Home connection"`.
 Remove it with `net-merge alias "Ethernet 5"`. The name appears in the tray, `status` and `list`;
@@ -439,6 +438,16 @@ through the VPN.
 </details>
 
 <details>
+<summary><strong>Windows: the tray menu closes as soon as it opens</strong></summary>
+<br>
+
+Some remote desktop and game streaming tools close the Windows 11 style menu right away. Use the plain
+Windows menu instead: run `net-merge quit`, open `%LOCALAPPDATA%\net-merge\settings.json` in Notepad,
+add `"plain_menu": true,` after the first `{` (or, if the file is missing, create it with
+`{"plain_menu": true}`), save, and start net-merge again. Delete the line to go back.
+</details>
+
+<details>
 <summary><strong>Linux: the update fails with "404 Not Found" for rohit267.github.io</strong></summary>
 <br>
 
@@ -500,6 +509,20 @@ recognised by itself: name its adapter with `-phone`, for example `net-merge tra
 Windows can switch Wi-Fi off when Ethernet is plugged in. Open the Group Policy Editor (`gpedit.msc`),
 go to *Computer Configuration > Administrative Templates > Network > Windows Connection Manager*, and set
 **Minimize the number of simultaneous connections to the Internet or a Windows domain** to **Disabled**.
+</details>
+
+<details>
+<summary><strong>Windows: "open TUN" error, Windows could not create the virtual adapter</strong></summary>
+<br>
+
+The log shows `Failed to setup adapter` or `Timed out waiting for device query`. Windows itself failed to
+set up the adapter net-merge creates; `wintun.dll` is fine (net-merge checks it before this step).
+
+1. Install pending Windows updates and restart. This fixed it for one user.
+2. Open Device Manager, choose *View > Show hidden devices*, open *Network adapters*, and uninstall every
+   `net-merge` or `Wintun` entry. Restart and start net-merge again.
+3. If a PC optimizer or debloat tool turned off services or drivers, undo its changes. net-merge itself
+   turns the one it needs, the Network Setup Service, back on.
 </details>
 
 <details>
@@ -604,14 +627,14 @@ Building a college project? [DormHost](https://dormhost.dev/?utm_source=net-merg
 
 ## Support
 
-net-merge is free. If it saves you time, you can [buy me a coffee](https://buymeacoffee.com/rohit267) or [donate with PayPal](https://paypal.me/champdev). Thank you!
+net-merge is free. If it saves you time, you can [support it on Ko-fi](https://ko-fi.com/champdev). Thank you!
 
 ## Code signing policy
 
 Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by
 [SignPath Foundation](https://signpath.org/).
 
-Signing is being set up: releases up to v0.4.2 are not signed.
+Signing is being set up: releases up to v0.4.5 are not signed.
 
 - Committers and reviewers: [@rohit267](https://github.com/rohit267)
 - Approvers: [@rohit267](https://github.com/rohit267)
@@ -625,14 +648,15 @@ connects to:
   connection that sends no data, to see whether each of your connections has internet.
 - `api.github.com`: the tray reads the newest release number, at start and every 6 hours, unless you
   untick *Check For Updates*.
-- From v0.4.0, `ipwho.is`, or `ipinfo.io` if that fails: the tray asks who provides each connection, to
-  show the provider's name beside it. The service sees that connection's public IP address. This is on
-  by default; untick *Show ISP Names* in the menu to stop it.
+- `isp-api.net-merge.org`: the tray asks who provides each connection, to show the provider's name
+  beside it. This is net-merge's own lookup ([source](https://github.com/net-merge/isp-api)), reached
+  through Cloudflare; it sees that connection's public IP address, looks it up in memory and keeps no logs. Versions 0.4.0 to 0.4.4
+  asked `ipwho.is`, or `ipinfo.io` if that failed. This is on by default; untick *Show ISP Names* in the
+  menu to stop it.
 
 Their privacy policies: [Cloudflare](https://developers.cloudflare.com/1.1.1.1/privacy/public-dns-resolver/),
 [Google](https://developers.google.com/speed/public-dns/privacy),
-[GitHub](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement),
-[ipwho.is](https://ipwhois.io/privacy), [ipinfo.io](https://ipinfo.io/privacy-policy).
+[GitHub](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 
 The Linux package server, `pkg.net-merge.org`, counts how many different computers check for updates each
 day. For that it keeps a salted hash of each IP address, for that day only.

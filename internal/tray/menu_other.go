@@ -21,7 +21,7 @@ var (
 	addSeparator        = systray.AddSeparator
 )
 
-func startMenu() {}
+func startMenu(bool) {}
 
 // The native menus have no text box or row pictures: renaming and logos are Windows only, and no
 // provider lookups are made here.

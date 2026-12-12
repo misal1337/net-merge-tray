@@ -73,6 +73,9 @@ type common struct {
 	phones   string
 	cooling  optBool
 	cool     float64
+	// noneOK: start with no usable adapter (the tray at sign-in, before Windows has a network);
+	// the rescan adds them when they come up.
+	noneOK bool
 }
 
 // optBool is a bool flag that remembers whether it was given, so a saved choice applies unless
@@ -175,11 +178,18 @@ func (c *common) boot(mode func() string) (*engine.Scheduler, *engine.Balancer, 
 		}
 	}
 	nics, err := c.nics()
-	if err != nil {
+	if err != nil && !c.noneOK {
 		return nil, nil, err
 	}
-	if len(nics) == 0 {
+	if err != nil {
+		logx.Printf("warning: %v (adapters are looked for again every %v)\n", err, c.rescan)
+		nics = nil
+	}
+	if len(nics) == 0 && !c.noneOK {
 		return nil, nil, fmt.Errorf("no usable IPv4 adapters found (try: net-merge list)")
+	}
+	if len(nics) == 0 {
+		logx.Printf("  note: no usable adapter yet; starting anyway, they are added when they come up\n")
 	}
 	if c.cool < 0 || c.cool > engine.LimitMaxMbps {
 		return nil, nil, fmt.Errorf("-phone-cool must be between 0 and %.0f Mbit/s, got %v", float64(engine.LimitMaxMbps), c.cool)

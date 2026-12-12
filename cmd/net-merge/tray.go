@@ -70,6 +70,9 @@ func cmdTray(args []string) {
 		}
 		return ""
 	}
+	// The tray starts whatever the network's state (at sign-in Windows may have no adapter up yet,
+	// or one may be unplugged or missing): it must not fail, the rescan adds adapters later.
+	c.noneOK = true
 	sched, bal, err := c.boot(mode)
 	if err != nil {
 		die(err)

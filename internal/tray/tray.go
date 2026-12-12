@@ -80,9 +80,9 @@ type trayUI struct {
 	switching map[string]bool                  // netsh is still running for it
 	switched  chan switchDone
 
-	prefs        state.Prefs
-	expands      chan expand
-	lastExpand   [trayRows]string  // the adapter each row's details were last opened or closed for
+	prefs      state.Prefs
+	expands    chan expand
+	lastExpand [trayRows]string // the adapter each row's details were last opened or closed for
 
 	updateItem  *menuItem // the version / "Update to vX.Y" row (Windows), else nil
 	checked     chan checkResult
@@ -111,7 +111,8 @@ func (u *trayUI) setupMenu() *menuItem {
 	if u.ready != nil {
 		close(u.ready)
 	}
-	startMenu()
+	settings, _ := state.LoadSettings(u.stateDir) // a bad file was already reported at start
+	startMenu(settings.PlainMenu)
 	systray.SetIcon(u.iconOff)
 	systray.SetTooltip("net-merge")
 	u.header = addMenuItem("net-merge", "")
@@ -195,7 +196,6 @@ func (u *trayUI) setupMenu() *menuItem {
 	u.v6Item = addMenuItemCheckbox("Use All Adapters", "Ticked: apps are pushed to IPv4 so every adapter is used. Unticked: IPv6 is allowed and funnels onto the adapters that have it.", u.bal.V6Mode() == engine.V6Auto)
 	u.autoItem = addMenuItemCheckbox("Auto-Pause", "Pauses merging by itself when fewer than two connections have internet, and starts it again when a second one works. Pausing or starting by hand always wins.", u.ap.enabled)
 	u.signInItem = addMenuItemCheckbox("Start at Sign-In", "Starts net-merge when you sign in, with no password or admin prompt.", platform.AutostartEnabled())
-	settings, _ := state.LoadSettings(u.stateDir) // a bad file was already reported at start
 	u.showSpeed = !settings.HideSpeed
 	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" { // Linux panels: net-merge status -waybar
 		u.speedItem = addMenuItemCheckbox("Show Speed", "Shows download and upload beside the icon: all connections while merging, the default one while paused.", u.showSpeed)

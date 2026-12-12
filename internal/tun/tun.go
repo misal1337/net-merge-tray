@@ -110,6 +110,9 @@ var openName = tunName
 // staleHook, if set by a platform, also clears what a crashed run left outside the adapter.
 var staleHook func()
 
+// prepareHook, if set by a platform, fixes what would stop the OS from creating the adapter.
+var prepareHook func()
+
 // Two /1 routes per family beat any default route (/0) without touching it, so Off() is just
 // deleting these.
 var (
@@ -126,7 +129,7 @@ func (p tunProxy) DialContext(ctx context.Context, m *M.Metadata) (net.Conn, err
 	if err != nil {
 		return nil, err
 	}
-	return keepReading{conn}, nil
+	return &keepReading{Conn: conn}, nil
 }
 
 func (p tunProxy) DialUDP(m *M.Metadata) (net.PacketConn, error) {
@@ -183,6 +186,9 @@ func (t *Tun) open() error {
 	}
 	tunnel.T().SetUDPTimeout(udpSessionTimeout)
 	CleanupStale()
+	if prepareHook != nil {
+		prepareHook()
+	}
 
 	dev, err := tun.Open(openName, uint32(t.MTU))
 	if err != nil {

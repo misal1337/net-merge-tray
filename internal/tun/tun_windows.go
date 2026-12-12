@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,13 +21,16 @@ import (
 	"net-merge/internal/nics"
 )
 
-const openHint = "needs admin and wintun.dll next to net-merge.exe"
+// Both callers already run elevated and have checked wintun.dll (platform.CheckDriver), so a failure
+// here is Windows failing to set up the adapter (#99, #108).
+const openHint = "Windows could not create the virtual adapter, see Troubleshooting at github.com/net-merge/net-merge"
 
 // routes4 as `route` wants them: destination and mask.
 var routes4win = [][2]string{{"0.0.0.0", "128.0.0.0"}, {"128.0.0.0", "128.0.0.0"}}
 
 func init() {
 	staleHook = restoreStrongHost
+	prepareHook = ensureNetSetup
 	wun.WintunTunnelType = "net-merge"
 	// A fixed GUID keeps one Windows network profile instead of a new "Unidentified network" per run.
 	if g, err := windows.GUIDFromString("{3f0d5a7e-9b1c-4e52-8a47-1c6b2d9e5f30}"); err == nil {
@@ -243,10 +247,14 @@ func restoreStrongHost() {
 	os.Remove(strongHostFile)
 }
 
+// restoreLine is the only shape of line putBack acts on. The file sits in the Temp folder, where programs without
+// admin rights can write, and its words become arguments of netsh run as administrator.
+var restoreLine = regexp.MustCompile(`^ipv[46] \d+ weakhostsend=(enabled|disabled) forwarding=(enabled|disabled)$`)
+
 func putBack(lines []string) {
 	for _, l := range lines {
 		f := strings.Fields(l) // ipv4 14 weakhostsend=enabled forwarding=disabled
-		if len(f) == 4 {
+		if len(f) == 4 && restoreLine.MatchString(strings.Join(f, " ")) {
 			run("netsh", "interface", f[0], "set", "interface", "interface="+f[1], f[2], f[3], "store=active")
 		}
 	}

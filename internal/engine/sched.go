@@ -41,8 +41,8 @@ type slotAddr struct{ ip4, ip6 net.IP }
 // Slot is a NIC plus its live counters. Counters are atomic so the data path never takes a lock.
 type Slot struct {
 	Name  string
-	Index int
 	key   string
+	index atomic.Int64 // the OS interface index, refreshed by Update; read it with Index
 	addr  atomic.Pointer[slotAddr]
 
 	active, total, failed atomic.Int64 // active is across families (idle check on removal)
@@ -156,6 +156,12 @@ func (sl *Slot) ip(f Family) net.IP {
 	}
 	return a.ip4
 }
+
+// Index is the adapter's current OS interface index, which sockets are bound to (see
+// nics.ForceEgress). An adapter that is unplugged and plugged back in can return under a new one
+// while an old flow still holds its slot, so Update refreshes it. The data path and Tick read it
+// without taking s.mu, hence the atomic.
+func (sl *Slot) Index() int { return int(sl.index.Load()) }
 
 type SlotStats struct {
 	Name              string
@@ -292,8 +298,9 @@ func normAddr(n nics.Nic) *slotAddr {
 }
 
 // Update applies a re-scan: keeps counters of known NICs, picks up changed addresses (DHCP
-// renewal, a new IPv6 prefix), adds new ones (a tether plugged in later), and drops vanished
-// ones once their last flow ends. Adapters are keyed by name.
+// renewal, a new IPv6 prefix) and a changed interface index (an adapter plugged back in), adds new
+// ones (a tether plugged in later), and drops vanished ones once their last flow ends. Adapters are
+// keyed by name.
 func (s *Scheduler) Update(nics []nics.Nic) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -310,7 +317,8 @@ func (s *Scheduler) Update(nics []nics.Nic) {
 			}
 		}
 		if found == nil {
-			sl := &Slot{Name: n.Name, Index: n.Index, key: n.Name, weight: [2]float64{n.Weight, n.Weight}, present: true}
+			sl := &Slot{Name: n.Name, key: n.Name, weight: [2]float64{n.Weight, n.Weight}, present: true}
+			sl.index.Store(int64(n.Index))
 			sl.addr.Store(na)
 			sl.phone.Store(n.Phone)
 			s.applyLimit(sl)
@@ -318,6 +326,12 @@ func (s *Scheduler) Update(nics []nics.Nic) {
 			continue
 		}
 		found.present = true
+		if idx := int64(n.Index); found.index.Load() != idx {
+			// Back under another interface index. The OS byte counters belong to the old one, so
+			// start the link-rate baseline over.
+			found.index.Store(idx)
+			found.linkPrimed = false
+		}
 		found.phone.Store(n.Phone)
 		if !s.auto {
 			found.weight = [2]float64{n.Weight, n.Weight}
@@ -382,7 +396,7 @@ func (s *Scheduler) Tick(dt time.Duration) {
 
 	samples := make([]sample, len(slots))
 	for i, sl := range slots {
-		in, out, ok := nics.Octets(sl.Index)
+		in, out, ok := nics.Octets(sl.Index())
 		samples[i] = sample{in, out, ok}
 	}
 
@@ -708,7 +722,7 @@ func (s *Scheduler) Snapshot() []SlotStats {
 	for _, sl := range s.slots {
 		a := sl.addr.Load()
 		st := SlotStats{
-			Name: sl.Name, Index: sl.Index, State: "-", State6: "-", Present: sl.present,
+			Name: sl.Name, Index: sl.Index(), State: "-", State6: "-", Present: sl.present,
 			Weight: sl.weight[Fam4], Weight6: sl.weight[Fam6],
 			Active: sl.active.Load(), Total: sl.total.Load(), Failed: sl.failed.Load(),
 			BytesIn:  sl.bytesIn[Fam4].Load() + sl.bytesIn[Fam6].Load(),
