@@ -86,5 +86,5 @@ func SaveDisabled(dir string, off map[string]DisabledAdapter) error {
 	if err := os.WriteFile(tmp, append(b, '\n'), 0o644); err != nil {
 		return err
 	}
-	return replaceFile(tmp, DisabledPath(dir))
+	return ReplaceFile(tmp, DisabledPath(dir))
 }

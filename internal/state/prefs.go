@@ -53,5 +53,5 @@ func SavePrefs(dir string, p Prefs) error {
 	if err := os.WriteFile(tmp, append(b, '\n'), 0o644); err != nil {
 		return err
 	}
-	return replaceFile(tmp, PrefsPath(dir))
+	return ReplaceFile(tmp, PrefsPath(dir))
 }

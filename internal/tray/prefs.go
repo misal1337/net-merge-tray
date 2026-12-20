@@ -26,13 +26,13 @@ func (u *trayUI) savePrefs() {
 
 // expand is a click on an adapter row's details button.
 type expand struct {
-	row  int
-	open bool
+	adapter string
+	open    bool
 }
 
 // rememberExpand keeps the adapter's details open or closed across restarts.
 func (u *trayUI) rememberExpand(e expand) {
-	name := u.rowNames[e.row]
+	name := e.adapter
 	if name == "" || u.prefs.Expanded[name] == e.open {
 		return
 	}

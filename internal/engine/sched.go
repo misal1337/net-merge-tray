@@ -199,6 +199,8 @@ type Scheduler struct {
 
 	coolOn   atomic.Bool // phone cooling, opt-in, see phone.go
 	coolMbps float64     // what a phone is held to after heavy use, 0 = never
+
+	check atomic.Pointer[InternetCheck] // what probes connect to; nil = CheckDefault, see probe.go
 }
 
 // usable is whether new flows may go through sl: it is plugged in and not turned off. Callers hold s.mu.

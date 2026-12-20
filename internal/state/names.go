@@ -56,5 +56,5 @@ func SaveNames(dir string, names map[string]string) error {
 	if err := os.WriteFile(tmp, append(b, '\n'), 0o644); err != nil {
 		return err
 	}
-	return replaceFile(tmp, NamesPath(dir))
+	return ReplaceFile(tmp, NamesPath(dir))
 }

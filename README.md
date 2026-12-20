@@ -1,8 +1,8 @@
-> **This fork (private):** [net-merge](https://github.com/net-merge/net-merge) 0.4.0 with a Windows 11 tray menu
+> **This fork:** [net-merge](https://github.com/net-merge/net-merge) 0.4.6 with a Windows 11 tray menu
 > (acrylic, fades, ISP logos and names, Rename, Disable/Enable adapter, public IP details, the adapter Windows uses
-> on top, a row above Quit shows the version; it checks this repo's releases when clicked and once a day, and offers Update to vX.Y when there is one). IP and DNS settings live in Adapter Priority. It starts paused; upstream's version and Check For Updates, Show ISP Names, Game Mode and Cool Down Phone rows are left out (Show Speed is kept).
+> on top, a row above Quit shows the version; it checks this repo's releases when clicked and once a day, and offers Update to vX.Y when there is one). IP and DNS settings live in Adapter Priority. It starts paused; upstream's version and Check For Updates, Show ISP Names, Game Mode and Cool Down Phone rows are left out (Show Speed and Internet Check are kept).
 > Releases carry one zip: `net-merge-tray.exe` and the `wintun.dll` it needs next to it.
-> Build: `go build -trimpath -ldflags "-s -w -H=windowsgui -X main.defaultCmd=tray -X main.version=1.1" -o dist\net-merge-tray.exe .\cmd\net-merge`
+> Build: `go build -trimpath -ldflags "-s -w -H=windowsgui -X main.defaultCmd=tray -X main.version=1.6" -o dist\net-merge-tray.exe .\cmd\net-merge`
 > (resources via go-winres with the same version, see `scripts\build.ps1`).
 > Versions: our own, starting at 1.0; each major change adds 0.1 (1.9 → 1.10 … 1.19 → 2.0).
 
@@ -425,6 +425,25 @@ download managers) are what speed up. Run `net-merge status` to see how many con
 </details>
 
 <details>
+<summary><strong>A connection shows "no internet" but websites work on it</strong></summary>
+<br>
+
+net-merge checks each connection by connecting to `1.1.1.1` and `8.8.8.8`. Some networks block those
+(mainland China, some colleges and offices), so a working connection looks dead and gets no traffic.
+Pick another check in the tray under *Internet Check*:
+
+- *Microsoft + Apple*: for networks that block only public DNS addresses.
+- *AliDNS (China)*: `223.5.5.5` and `223.6.6.6`.
+- *Network's Own DNS*: asks the DNS server each connection got from its router, ISP or phone.
+- *Custom DNS*: DNS servers you choose. Set them in a terminal, which also picks this check:
+  `net-merge internet-check 223.5.5.5 119.29.29.29`
+
+The same works without the menu: `net-merge internet-check network` (run `net-merge internet-check`
+alone to see the choices). The DNS checks ask for a random name under `check.net-merge.org`, so no cache
+can answer for a dead connection.
+</details>
+
+<details>
 <summary><strong>It does nothing while a VPN is on</strong></summary>
 <br>
 
@@ -586,6 +605,7 @@ net-merge tray            tray icon (the normal way to run it)
 net-merge on | off        start / pause merging in the running tray
 net-merge quit            pause and close the tray
 net-merge status | list   live numbers / which connections are used
+net-merge internet-check  how each connection is checked for internet (see Troubleshooting)
 net-merge autostart on|off|status
 net-merge socks           plain SOCKS5 proxy on 127.0.0.1:1080 (no admin, per app)
 net-merge cleanup         remove leftover routes after a crash
@@ -634,7 +654,7 @@ net-merge is free. If it saves you time, you can [support it on Ko-fi](https://k
 Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by
 [SignPath Foundation](https://signpath.org/).
 
-Signing is being set up: releases up to v0.4.5 are not signed.
+Signing is being set up: releases up to v0.4.6 are not signed.
 
 - Committers and reviewers: [@rohit267](https://github.com/rohit267)
 - Approvers: [@rohit267](https://github.com/rohit267)
@@ -645,7 +665,11 @@ net-merge has no accounts, analytics or telemetry. Besides passing on your own a
 connects to:
 
 - `1.1.1.1` and `8.8.8.8` (Cloudflare and Google public DNS, and their IPv6 addresses), port 443: a
-  connection that sends no data, to see whether each of your connections has internet.
+  connection that sends no data, to see whether each of your connections has internet. If you pick
+  another *Internet Check*, it connects to those addresses instead: `13.107.42.14` and `17.253.144.10`
+  (Microsoft and Apple), or `223.5.5.5` and `223.6.6.6` (Alibaba's AliDNS); or it asks your network's
+  DNS server, or the ones you chose, for a random name under `check.net-merge.org`. That name reaches
+  net-merge.org's DNS at Cloudflare from your DNS server, not from you.
 - `api.github.com`: the tray reads the newest release number, at start and every 6 hours, unless you
   untick *Check For Updates*.
 - `isp-api.net-merge.org`: the tray asks who provides each connection, to show the provider's name

@@ -99,8 +99,8 @@ func (u *trayUI) watchUpdates() {
 	}
 }
 
-// showCheck puts an answer from GitHub on the row.
-func (u *trayUI) showCheck(r checkResult) {
+// showUpdateCheck puts an answer from GitHub on the row.
+func (u *trayUI) showUpdateCheck(r checkResult) {
 	if u.updating {
 		return
 	}
