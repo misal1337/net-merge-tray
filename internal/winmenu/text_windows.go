@@ -3,9 +3,12 @@ package winmenu
 import (
 	"math"
 	"syscall"
+	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"net-merge/internal/i18n"
 )
 
 // Text goes through DirectWrite and Direct2D, as it does in the desktop's XAML menu: exact fractional
@@ -97,6 +100,7 @@ var (
 	dcTarget   *comObject
 	textBrush  *comObject
 	formats    = map[int]textFormats{} // per DPI
+	formatLang i18n.Lang               // the language those formats were made for
 )
 
 type textFormats struct {
@@ -123,7 +127,7 @@ func ensureTarget() bool {
 	if d2dFactory == nil || dwFactory == nil {
 		return false
 	}
-	if dcTarget != nil {
+	if dcTarget != nil && textBrush != nil {
 		return true
 	}
 	const software, bgra8, premultiplied, grayscale = 1, 87, 1, 2
@@ -146,7 +150,12 @@ func ensureTarget() bool {
 	}
 	white := [4]float32{1, 1, 1, 1}
 	dcTarget.call(rtCreateSolidBrush, uintptr(unsafe.Pointer(&white)), 0, uintptr(unsafe.Pointer(&textBrush)))
-	return textBrush != nil
+	if textBrush == nil { // draw needs both, so start over on the next paint
+		dcTarget.release()
+		dcTarget = nil
+		return false
+	}
+	return true
 }
 
 // firstInstalled is the first of the named font families that this PC has.
@@ -168,13 +177,15 @@ func firstInstalled(names ...string) string {
 	return names[len(names)-1]
 }
 
-func newFormat(family string, sizePx float64) *comObject { return newFormatW(family, sizePx, 400) }
+func newFormat(family, locale string, sizePx float64) *comObject {
+	return newFormatW(family, locale, sizePx, 400)
+}
 
-func newFormatW(family string, sizePx float64, weight uintptr) *comObject {
+func newFormatW(family, locale string, sizePx float64, weight uintptr) *comObject {
 	const normalStyle, normalStretch = 0, 5
 	var f *comObject
 	wfamily, _ := windows.UTF16PtrFromString(family)
-	wlocale, _ := windows.UTF16PtrFromString("en-us")
+	wlocale, _ := windows.UTF16PtrFromString(locale)
 	dwFactory.call(dwCreateTextFormat, uintptr(unsafe.Pointer(wfamily)), 0, weight, normalStyle, normalStretch, float32Arg(sizePx), uintptr(unsafe.Pointer(wlocale)), uintptr(unsafe.Pointer(&f)))
 	if f != nil {
 		const paraCenter, noWrap = 2, 1
@@ -185,22 +196,36 @@ func newFormatW(family string, sizePx float64, weight uintptr) *comObject {
 }
 
 func formatsFor(dpi int) textFormats {
+	if formatLang != i18n.Current() { // another language: the open formats are in the old font
+		formats = map[int]textFormats{} // ponytail: old formats are not released, a few objects per switch
+		formatLang = i18n.Current()
+	}
 	fs, ok := formats[dpi]
 	if ok {
 		return fs
 	}
 	scale := float64(dpi) / baseDPI
 	icons := firstInstalled("Segoe Fluent Icons", "Segoe MDL2 Assets")
-	body := firstInstalled("Segoe UI Variable Text", "Segoe UI")
+	// Segoe UI has no Chinese or Japanese glyphs, so those menus would fall back per glyph to a font
+	// DirectWrite picks, with uneven weight. Naming a font with the characters makes every row match.
+	family, locale := firstInstalled("Segoe UI Variable Text", "Segoe UI"), "en-us"
+	switch i18n.Current() {
+	case i18n.LangZH:
+		family, locale = firstInstalled("Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI"), "zh-cn"
+	case i18n.LangZHT:
+		family, locale = firstInstalled("Microsoft JhengHei UI", "Microsoft JhengHei", "Segoe UI"), "zh-tw"
+	case i18n.LangJA:
+		family, locale = firstInstalled("Yu Gothic UI", "Meiryo UI", "Segoe UI"), "ja-jp"
+	}
 	const semibold = 600
 	fs = textFormats{
-		text:    newFormat(body, dipFont*scale),
-		icon:    newFormat(icons, dipChevron*scale),
-		rowIcon: newFormat(icons, dipIconBox*scale),
-		small:   newFormat(icons, dipBtnGlyph*scale),
-		strong:  newFormatW(body, dipFont*scale, semibold),
-		center:  newFormat(body, dipFont*scale),
-		wrap:    newFormat(body, dipFont*scale),
+		text:    newFormat(family, locale, dipFont*scale),
+		icon:    newFormat(icons, "en-us", dipChevron*scale),
+		rowIcon: newFormat(icons, "en-us", dipIconBox*scale),
+		small:   newFormat(icons, "en-us", dipBtnGlyph*scale),
+		strong:  newFormatW(family, locale, dipFont*scale, semibold),
+		center:  newFormat(family, locale, dipFont*scale),
+		wrap:    newFormat(family, locale, dipFont*scale),
 	}
 	if fs.center != nil {
 		const textCenterAlign = 2
@@ -233,9 +258,9 @@ func newLayout(s string, f *comObject, w, h float64) *comObject {
 	if f == nil || s == "" {
 		return nil
 	}
-	u, _ := windows.UTF16FromString(s)
+	u := utf16.Encode([]rune(s)) // the length is passed, so a NUL in s is harmless
 	var l *comObject
-	dwFactory.call(dwCreateTextLayout, uintptr(unsafe.Pointer(&u[0])), uintptr(len(u)-1), uintptr(unsafe.Pointer(f)), float32Arg(w), float32Arg(h), uintptr(unsafe.Pointer(&l)))
+	dwFactory.call(dwCreateTextLayout, uintptr(unsafe.Pointer(&u[0])), uintptr(len(u)), uintptr(unsafe.Pointer(f)), float32Arg(w), float32Arg(h), uintptr(unsafe.Pointer(&l)))
 	return l
 }
 

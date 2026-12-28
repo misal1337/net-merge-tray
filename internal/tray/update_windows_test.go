@@ -12,9 +12,9 @@ func TestRelaunchArgs(t *testing.T) {
 		merging bool
 		want    string
 	}{
-		{nil, false, "tray -updated"},                                // the windowless build, started bare
-		{[]string{"tray"}, true, "tray -updated -on"},                // the sign-in task
-		{[]string{"tray", "-on"}, false, "tray -updated"},            // paused now: stay paused
+		{nil, false, "tray -updated"},                     // the windowless build, started bare
+		{[]string{"tray"}, true, "tray -updated -on"},     // the sign-in task
+		{[]string{"tray", "-on"}, false, "tray -updated"}, // paused now: stay paused
 		{[]string{"-on", "-auto-pause=false"}, true, "tray -auto-pause=false -updated -on"},
 		{[]string{"tray", "--updated", "-mtu", "1400"}, false, "tray -mtu 1400 -updated"},
 	} {

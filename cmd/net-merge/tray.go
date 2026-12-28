@@ -103,5 +103,17 @@ func cmdTray(args []string) {
 	}()
 	_ = startOff // paused is the default either way; only -on starts merging
 	profileCPU()
-	tray.Run(t, sched, bal, c.stateDir, version, *startOn, *autoPause, ready)
+	autoPauseVal := *autoPause
+	autoPauseSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "auto-pause" {
+			autoPauseSet = true
+		}
+	})
+	if !autoPauseSet {
+		if prefs, err := state.LoadTrayPreferences(c.stateDir); err == nil && prefs.AutoPause != nil {
+			autoPauseVal = *prefs.AutoPause
+		}
+	}
+	tray.Run(t, sched, bal, c.stateDir, version, *startOn, autoPauseVal, ready)
 }

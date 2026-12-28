@@ -3,11 +3,59 @@ package engine
 import (
 	"net"
 	"net/netip"
+	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"net-merge/internal/nics"
 )
+
+func TestProbeFinishingAfterCheckChange(t *testing.T) {
+	s := NewScheduler([]nics.Nic{nic("A", "10.0.0.1", 1)})
+	sl := s.slots[0]
+	s.SetState(sl, Fam4, true)
+	jobs := s.probeDue()
+	if len(jobs) != 1 {
+		t.Fatalf("got %d probes, want one", len(jobs))
+	}
+	j := jobs[0]
+
+	s.SetInternetCheck(InternetCheck{Mode: CheckNetworkDNS})
+	s.SetState(j.sl, j.f, false) // the old TCP check times out
+	j.sl.probing[j.f].Store(false)
+	if sl.state[Fam4] != stateUp {
+		t.Fatal("the previous check marked the adapter down")
+	}
+	if len(s.probeDue()) != 1 {
+		t.Fatal("the new check was not due immediately")
+	}
+	s.SetState(sl, Fam4, false)
+	if sl.state[Fam4] != stateDown {
+		t.Fatal("the new check's result was ignored")
+	}
+}
+
+func TestProbeFinishingAfterAddressChange(t *testing.T) {
+	a := nic("A", "10.0.0.1", 1)
+	a.IP6 = net.ParseIP("2001:db8::1")
+	s := NewScheduler([]nics.Nic{a})
+	sl := s.slots[0]
+	jobs := s.probeDue()
+	a.IP = net.ParseIP("10.0.0.2")
+	s.Update([]nics.Nic{a})
+	s.Fail(sl, Fam4, time.Minute)
+	for _, j := range jobs {
+		s.SetState(j.sl, j.f, true)
+		j.sl.probing[j.f].Store(false)
+	}
+	if sl.state[Fam4] != stateUnknown || sl.downUntil[Fam4].IsZero() {
+		t.Fatal("the old address's success cleared the new address's cooldown or marked it up")
+	}
+	if sl.state[Fam6] != stateUp {
+		t.Fatal("discarded the unchanged family's probe")
+	}
+}
 
 // A DNS server on a network that blocks the usual addresses still answers. The check counts a reply
 // for its random name, found or not, and not a refusal or a reply to another query.
@@ -79,5 +127,26 @@ func TestParseInternetCheck(t *testing.T) {
 	}
 	if _, err := ParseInternetCheck("google", nil); err == nil {
 		t.Error("accepted an unknown mode")
+	}
+}
+
+// Someone who picked Microsoft + Apple, or typed DNS servers of one family, did it to avoid the public
+// resolvers, so neither family may be checked against them (#146).
+func TestChecksThatAvoidPublicDNSNeverUseIt(t *testing.T) {
+	for _, mode := range []string{CheckMicrosoftApple, CheckCustomDNS} {
+		for _, f := range []Family{Fam4, Fam6} {
+			got := targetsFor(mode, f)
+			if len(got) == 0 {
+				t.Errorf("%s: no targets for family %d", mode, f)
+			}
+			for _, a := range got {
+				if slices.Contains(probeTargets[f], a) {
+					t.Errorf("%s checks %s", mode, a)
+				}
+			}
+		}
+	}
+	if !slices.Equal(targetsFor(CheckDefault, Fam6), probeTargets[Fam6]) {
+		t.Error("the default check changed")
 	}
 }

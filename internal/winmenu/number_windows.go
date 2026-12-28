@@ -275,6 +275,7 @@ type numberText struct {
 	layouts       map[fitKey]numberLayout
 	done          map[numberKey]*image.NRGBA
 	glyphs        map[glyphKey][]byte
+	barFamily     string // BarText's font
 }
 
 var num numberText
@@ -357,11 +358,16 @@ func (n *numberText) measure(s string, px float64, size int) (inkBox, bool) {
 // but painted with a clear brush, so it lands exactly where it does in the whole text. Digits are tabular
 // (the font's tnum feature): all as wide as each other, so a number keeps its width and its places.
 func (n *numberText) draw(s string, px float64, w, h int, x, y float64, only int) []byte {
-	const semibold, normalStyle, normalStretch = 600, 0, 5
+	const semibold = 600
+	return n.drawIn(n.family, semibold, s, px, w, h, x, y, only)
+}
+
+func (n *numberText) drawIn(family string, weight uintptr, s string, px float64, w, h int, x, y float64, only int) []byte {
+	const normalStyle, normalStretch = 0, 5
 	var f *comObject
-	wfamily, _ := windows.UTF16PtrFromString(n.family)
+	wfamily, _ := windows.UTF16PtrFromString(family)
 	wlocale, _ := windows.UTF16PtrFromString("en-us")
-	n.dw.call(dwCreateTextFormat, uintptr(unsafe.Pointer(wfamily)), 0, semibold, normalStyle, normalStretch, float32Arg(px), uintptr(unsafe.Pointer(wlocale)), uintptr(unsafe.Pointer(&f)))
+	n.dw.call(dwCreateTextFormat, uintptr(unsafe.Pointer(wfamily)), 0, weight, normalStyle, normalStretch, float32Arg(px), uintptr(unsafe.Pointer(wlocale)), uintptr(unsafe.Pointer(&f)))
 	if f == nil {
 		return nil
 	}
@@ -405,6 +411,20 @@ func (n *numberText) draw(s string, px float64, w, h int, x, y float64, only int
 		cov[i] = frame.pix[i*4+3]
 	}
 	return cov
+}
+
+// BarText draws s in the taskbar's own font (Segoe UI Variable Text, tabular digits) at px, its top left at
+// x, y, into a w x h frame, and returns each pixel's coverage, or nil without DirectWrite. Like NumberImage
+// it is for the speed's thread only.
+func BarText(s string, px float64, w, h int, x, y float64) []byte {
+	if !num.init() {
+		return nil
+	}
+	if num.barFamily == "" {
+		num.barFamily = firstInstalledIn(num.dw, "Segoe UI Variable Text", "Segoe UI")
+	}
+	const regular = 400
+	return num.drawIn(num.barFamily, regular, s, px, w, h, x, y, -1)
 }
 
 // firstInstalledIn is firstInstalled with a factory of its own.

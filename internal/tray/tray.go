@@ -18,6 +18,7 @@ import (
 	"fyne.io/systray"
 
 	"net-merge/internal/engine"
+	"net-merge/internal/i18n"
 	"net-merge/internal/icon"
 	"net-merge/internal/logx"
 	"net-merge/internal/nics"
@@ -117,7 +118,10 @@ func (u *trayUI) setupMenu() *menuItem {
 		close(u.ready)
 	}
 	settings, _ := state.LoadSettings(u.stateDir) // a bad file was already reported at start
+	// This fork's own rows are in English only, so the whole menu is, and there is no Language row.
+	i18n.Set(i18n.LangEN)
 	startMenu(settings.PlainMenu)
+	d := i18n.S()
 	systray.SetIcon(u.iconOff)
 	systray.SetTooltip("net-merge")
 	u.header = addMenuItem("net-merge", "")
@@ -152,7 +156,7 @@ func (u *trayUI) setupMenu() *menuItem {
 		}
 	}
 	for i := 0; i < trayRows; i++ {
-		r := addMenuItem("", "Click to cap this adapter's speed (download and upload)")
+		r := addMenuItem("", d.RowCapTip)
 		setAdapterIcon(r, nics.Unknown)
 		u.rows = append(u.rows, r)
 		addLimit := func(mbitPerSec float64, title string) *menuItem {
@@ -202,20 +206,20 @@ func (u *trayUI) setupMenu() *menuItem {
 	u.autoItem = addMenuItemCheckbox("Auto-Pause", "Pauses merging by itself when fewer than two connections have internet, and starts it again when a second one works. Pausing or starting by hand always wins.", u.ap.enabled)
 	u.checkItem = addMenuItem("Internet Check", "How net-merge tells that a connection reaches the internet. Pick another if a connection shows no internet while websites work on it.")
 	u.checkClicks = make(chan string, 1)
-	for _, ch := range checkChoices {
-		it := u.checkItem.AddSubMenuItemCheckbox(ch.title, ch.tip, false)
+	for _, mode := range checkChoices {
+		it := u.checkItem.AddSubMenuItemCheckbox(i18n.CheckTitle(mode), i18n.CheckTip(mode), false)
 		u.checkChoice = append(u.checkChoice, it)
-		go func() {
+		go func(mode string) {
 			for range it.ClickedCh {
-				u.checkClicks <- ch.mode
+				u.checkClicks <- mode
 			}
-		}()
+		}(mode)
 	}
 	u.showCheck(settings)
 	u.signInItem = addMenuItemCheckbox("Start at Sign-In", "Starts net-merge when you sign in, with no password or admin prompt.", platform.AutostartEnabled())
 	u.showSpeed = !settings.HideSpeed
 	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" { // Linux panels: net-merge status -waybar
-		u.speedItem = addMenuItemCheckbox("Show Speed", "Shows download and upload beside the icon: all connections while merging, the default one while paused.", u.showSpeed)
+		u.speedItem = addMenuItemCheckbox(d.ShowSpeed, d.ShowSpeedTip, u.showSpeed)
 		setSymbol(u.speedItem, "speed")
 	}
 	u.toggleItem = addMenuItem("Start Merging", "")
@@ -231,6 +235,7 @@ func (u *trayUI) setupMenu() *menuItem {
 	} {
 		setSymbol(it, name)
 	}
+	setHeaderSymbol(u.header, "network") // until the first refresh says merging or paused
 	return quit
 }
 
@@ -261,12 +266,7 @@ func (u *trayUI) onReady() {
 			case <-u.toggleItem.ClickedCh:
 				u.manual(!u.tun.IsOn())
 			case <-u.autoItem.ClickedCh:
-				if u.autoItem.Checked() {
-					u.autoItem.Uncheck()
-				} else {
-					u.autoItem.Check()
-				}
-				u.ap.setEnabled(u.autoItem.Checked(), u.tun.IsOn())
+				u.toggleAutoPause()
 			case <-u.signInItem.ClickedCh:
 				on := !u.signInItem.Checked()
 				u.lastErr = ""
@@ -409,16 +409,19 @@ func (u *trayUI) turn(on bool) {
 		state.Clear(u.stateDir)
 		return
 	}
-	u.setHeader("Turning On...")
+	u.setHeader(i18n.S().TurningOn, "sync")
 	if err := u.tun.On(); err != nil {
 		u.lastErr = err.Error()
 		logx.Printf("error: %v\n", err)
 	}
 }
 
-func (u *trayUI) setHeader(s string) {
+// setHeader shows the first row; symbol is its icon in the Windows menu ("speed", "pause", ...), which
+// can no longer be told from the text once the menu is not in English.
+func (u *trayUI) setHeader(s, symbol string) {
 	if s != u.lastHeader {
 		u.header.SetTitle(s)
+		setHeaderSymbol(u.header, symbol)
 		u.lastHeader = s
 	}
 }
@@ -435,11 +438,11 @@ func (u *trayUI) refreshMenu(on bool, live []engine.SlotStats, offLooks map[stri
 	if u.lastOn == nil || *u.lastOn != on {
 		if on {
 			systray.SetIcon(u.iconOn)
-			u.toggleItem.SetTitle("Pause Merging")
+			u.toggleItem.SetTitle(i18n.S().PauseMerging)
 			setSymbol(u.toggleItem, "pause")
 		} else {
 			systray.SetIcon(u.iconOff)
-			u.toggleItem.SetTitle("Start Merging")
+			u.toggleItem.SetTitle(i18n.S().StartMerging)
 			setSymbol(u.toggleItem, "play")
 		}
 		u.lastOn = &on
@@ -455,13 +458,17 @@ func (u *trayUI) refreshMenu(on bool, live []engine.SlotStats, offLooks map[stri
 	u.refreshSpeed(on, live)
 	state := stateWord(on)
 	if !on && u.ap.enabled && u.ap.waiting && !u.ap.manualOff {
-		state = "Paused: One Connection"
+		state = i18n.S().PausedOneConn
 	}
 
 	if u.lastErr != "" {
-		u.setHeader("Error: " + shorten(u.lastErr, 70))
+		u.setHeader(i18n.S().ErrorPrefix+shorten(u.lastErr, 70), "warning")
 	} else {
-		u.setHeader(fmt.Sprintf("%s  ·  Total ↓%s ↑%s Mbps", headerState(state, on, live), mbps(down), mbps(up)))
+		symbol := "pause"
+		if on {
+			symbol = "speed"
+		}
+		u.setHeader(fmt.Sprintf("%s  ·  Total ↓%s ↑%s Mbps", headerState(state, on, live), mbps(down), mbps(up)), symbol)
 	}
 
 	looks := make([]providerLook, len(live))
@@ -590,6 +597,33 @@ func rowKind(kinds map[string]nics.Kind, s engine.SlotStats) nics.Kind {
 	return nics.Unknown
 }
 
+func (u *trayUI) toggleAutoPause() {
+	want := !u.autoItem.Checked()
+	if want {
+		u.autoItem.Check()
+	} else {
+		u.autoItem.Uncheck()
+	}
+	u.ap.setEnabled(want, u.tun.IsOn())
+	_, err := state.UpdateTrayPreferences(u.stateDir, func(p *state.TrayPreferences) {
+		v := want
+		p.AutoPause = &v
+	})
+	if err != nil {
+		u.lastErr = "auto-pause preference: " + err.Error()
+		logx.Printf("error: %s\n", u.lastErr)
+	}
+}
+
+// effectiveState returns the adapter state shown in tray labels, falling back
+// to IPv6 when IPv4 is unset ("-").
+func effectiveState(s engine.SlotStats) string {
+	if s.State == "-" && s.State6 != "" {
+		return s.State6
+	}
+	return s.State
+}
+
 // Windows 11 shows only the first 64 characters of a tray tooltip (measured: the text stopped mid-
 // line at exactly 64), although the API accepts 128. So the hover text drops detail until it fits.
 const tooltipMax = 63
@@ -597,9 +631,9 @@ const tooltipMax = 63
 // stateWord is how the tray names the two states.
 func stateWord(on bool) string {
 	if on {
-		return "Merging"
+		return i18n.S().StateMerging
 	}
-	return "Paused"
+	return i18n.S().StatePaused
 }
 
 // headerState is the start of the menu's status line. While merging it counts the connections that
@@ -644,6 +678,7 @@ func mergedCount(on bool, live []engine.SlotStats) int {
 // It drops detail (the app name, then per-adapter upload, then the unit) until it fits; every
 // adapter keeps its download speed and the total is always shown.
 func trayTooltip(state string, down, up float64, live []engine.SlotStats) string {
+	d := i18n.S()
 	build := func(head string, withUp bool, unit string) string {
 		lines := []string{head}
 		for _, s := range live {
@@ -655,19 +690,19 @@ func trayTooltip(state string, down, up float64, live []engine.SlotStats) string
 			if withUp {
 				l += " ↑" + mbps(s.LinkOut)
 			}
-			if s.State == "no internet" && s.State6 != "up" {
-				l += " (no net)"
+			if effectiveState(s) == "no internet" && s.State6 != "up" {
+				l += " " + d.TooltipNoNet
 			}
 			lines = append(lines, l)
 		}
-		lines = append(lines, "Total ↓"+mbps(down)+" ↑"+mbps(up)+unit)
+		lines = append(lines, d.TooltipTotal+"↓"+mbps(down)+" ↑"+mbps(up)+unit)
 		return strings.Join(lines, "\n")
 	}
 	leanest := build(state, false, "")
 	for _, t := range []string{
-		build("net-merge · "+state, true, " Mbps"),
-		build(state, true, " Mbps"),
-		build(state, false, " Mbps"),
+		build(fmt.Sprintf(d.TooltipHeadFormat, state), true, d.TooltipMbps),
+		build(state, true, d.TooltipMbps),
+		build(state, false, d.TooltipMbps),
 		leanest,
 	} {
 		if utf16Len(t) <= tooltipMax {
@@ -743,7 +778,7 @@ func adapterRowText(shown string, s engine.SlotStats, on bool) string {
 		txt += fmt.Sprintf("  (%d flows)", s.Active)
 	}
 	if s.State != "up" && s.State6 != "up" { // neither family verified yet, or no internet
-		txt += "  - " + s.State
+		txt += "  - " + effectiveState(s)
 	}
 	if s.State6 == "up" {
 		txt += "  +IPv6"
@@ -1012,14 +1047,13 @@ func (u *trayUI) rename(adapter, auto, name string) {
 	}
 }
 
-// saveSetting changes one saved tray choice and leaves the others as they are.
-// checkChoices are the Internet Check submenu (#128, #130).
-var checkChoices = []struct{ mode, title, tip string }{
-	{engine.CheckDefault, "Cloudflare + Google", "Connects to 1.1.1.1 and 8.8.8.8 through each connection."},
-	{engine.CheckMicrosoftApple, "Microsoft + Apple", "For networks that block public DNS addresses like 1.1.1.1."},
-	{engine.CheckAliDNS, "AliDNS (China)", "Connects to 223.5.5.5 and 223.6.6.6, which work in mainland China."},
-	{engine.CheckNetworkDNS, "Network's Own DNS", "Asks the DNS server each connection got from its router, ISP or phone."},
-	{engine.CheckCustomDNS, "Custom DNS", "Asks DNS servers you pick: net-merge internet-check 223.5.5.5 119.29.29.29"},
+// checkChoices are the Internet Check submenu (#128, #130), in menu order. Their text lives in i18n.
+var checkChoices = []string{
+	engine.CheckDefault,
+	engine.CheckMicrosoftApple,
+	engine.CheckAliDNS,
+	engine.CheckNetworkDNS,
+	engine.CheckCustomDNS,
 }
 
 // setCheck switches the internet check, from the menu (no servers: the saved ones) or a terminal.
@@ -1028,9 +1062,9 @@ func (u *trayUI) setCheck(req state.CheckRequest) {
 	s.ApplyCheck(req)
 	c, err := s.Check()
 	if err != nil { // Custom DNS ticked before any server was given
-		u.lastErr = "Custom DNS: run net-merge internet-check followed by your DNS servers"
+		u.lastErr = i18n.S().CheckCustomNoServers
 	} else if err = state.SaveSettings(u.stateDir, s); err != nil {
-		u.lastErr = "internet check: " + err.Error()
+		u.lastErr = i18n.S().CheckSaveErrorPrefix + err.Error()
 		logx.Printf("error: %s\n", u.lastErr)
 	} else {
 		u.lastErr = ""
@@ -1043,18 +1077,19 @@ func (u *trayUI) setCheck(req state.CheckRequest) {
 // showCheck ticks the check in use and names the custom servers.
 func (u *trayUI) showCheck(s state.Settings) {
 	mode := u.sched.InternetCheck().Mode
-	for i, ch := range checkChoices {
-		if ch.mode == mode {
+	for i, m := range checkChoices {
+		if m == mode {
 			u.checkChoice[i].Check()
 		} else {
 			u.checkChoice[i].Uncheck()
 		}
-		if ch.mode == engine.CheckCustomDNS && len(s.CustomDNS) > 0 {
-			u.checkChoice[i].SetTitle("Custom DNS (" + strings.Join(s.CustomDNS, ", ") + ")")
+		if m == engine.CheckCustomDNS && len(s.CustomDNS) > 0 {
+			u.checkChoice[i].SetTitle(fmt.Sprintf(i18n.S().CustomDNSFormat, strings.Join(s.CustomDNS, ", ")))
 		}
 	}
 }
 
+// saveSetting changes one saved tray choice and leaves the others as they are.
 func (u *trayUI) saveSetting(set func(*state.Settings)) error {
 	s, _ := state.LoadSettings(u.stateDir) // a broken file is replaced
 	set(&s)
@@ -1100,15 +1135,14 @@ func limitLabel(mbitPerSec float64) string {
 
 // limitText is a cap as the menu and status line show it, e.g. "12.5 Mbit/s".
 func limitText(mbitPerSec float64) string {
-	return limitLabel(mbitPerSec) + " Mbit/s"
+	return limitLabel(mbitPerSec) + " " + i18n.S().MbitPerSec
 }
 
 func limitTip(mbitPerSec float64) string {
 	if mbitPerSec <= 0 {
-		return "No cap: the adapter may use its full speed."
+		return i18n.S().NoCapTip
 	}
-	return "Cap this adapter at " + limitText(mbitPerSec) +
-		" for downloads and uploads, across all of its flows. Takes effect immediately."
+	return fmt.Sprintf(i18n.S().CapTip, limitText(mbitPerSec))
 }
 
 // showLimit ticks the cap the adapter shown in row is using.

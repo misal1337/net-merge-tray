@@ -438,6 +438,9 @@ func (s *Scheduler) Tick(dt time.Duration) {
 		var maxPeak float64
 		live, measured := 0, true
 		idle := map[*Slot]bool{}
+		usable := func(sl *Slot) bool {
+			return s.usable(sl) && sl.ip(f) != nil && sl.state[f] != stateDown
+		}
 		// How many flows each link is moving data on, and the average over the usable links.
 		var busySum, busyN int64
 		for _, sl := range s.slots {
@@ -450,7 +453,7 @@ func (s *Scheduler) Tick(dt time.Duration) {
 				}
 				a.last = n
 			}
-			if s.usable(sl) && sl.ip(f) != nil {
+			if usable(sl) {
 				busySum += sl.busy(f)
 				busyN++
 			}
@@ -486,7 +489,7 @@ func (s *Scheduler) Tick(dt time.Duration) {
 				idle[sl] = true
 			}
 			sl.capPeak(f)
-			if !s.usable(sl) || sl.ip(f) == nil {
+			if !usable(sl) {
 				continue
 			}
 			live++
@@ -495,13 +498,13 @@ func (s *Scheduler) Tick(dt time.Duration) {
 		// An idle link may have a pessimistic estimate. Let it recover, but never
 		// raise it above half the best link just because no traffic is flowing.
 		for sl := range idle {
-			if s.usable(sl) && sl.ip(f) != nil && sl.peak[f] > 0 {
+			if usable(sl) && sl.peak[f] > 0 {
 				sl.peak[f] = math.Min(sl.peak[f]*1.03, math.Max(sl.peak[f], 0.5*maxPeak))
 				sl.capPeak(f)
 			}
 		}
 		for _, sl := range s.slots {
-			if s.usable(sl) && sl.ip(f) != nil && sl.peak[f] < minMeasuredPeak {
+			if usable(sl) && sl.peak[f] < minMeasuredPeak {
 				measured = false
 			}
 		}
@@ -512,7 +515,7 @@ func (s *Scheduler) Tick(dt time.Duration) {
 			if !s.usable(sl) || sl.ip(f) == nil {
 				continue
 			}
-			if live < 2 || !measured {
+			if !usable(sl) || live < 2 || !measured || maxPeak <= 0 {
 				sl.weight[f] = 1
 			} else {
 				floor := minWeight
@@ -675,6 +678,11 @@ func (s *Scheduler) ReleaseFor(sl *Slot, f Family) {
 func (s *Scheduler) SetState(sl *Slot, f Family, up bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// probeDue stamps lastProbe before starting a probe and won't start another while
+	// it's in flight. A reset in between means the address or the check has changed.
+	if sl.probing[f].Load() && sl.lastProbe[f].IsZero() {
+		return
+	}
 	switch {
 	case up:
 		sl.state[f] = stateUp
